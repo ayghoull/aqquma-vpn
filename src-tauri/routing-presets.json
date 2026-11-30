@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "version": "2026.11.29",
+  "description": "Built-in policy. Blocked is a curated service list, not an exhaustive registry.",
+  "regionalSuffixes": ["ru", "su", "xn--p1ai"],
+  "blockedSuffixes": [
+    "youtube.com",
+    "youtu.be",
+    "googlevideo.com",
+    "ytimg.com",
+    "discord.com",
+    "discord.gg",
+    "discordapp.com",
+    "discordapp.net",
+    "instagram.com",
+    "cdninstagram.com",
+    "facebook.com",
+    "fbcdn.net",
+    "x.com",
+    "twitter.com",
+    "t.co",
+    "twimg.com"
+  ],
+  "presets": [
+    {
+      "id": "smart",
+      "name": "Умный обход",
+      "default": "proxy",
+      "direct": ["private", "regional-domains", "regional-geoip"]
+    },
+    {
+      "id": "blocked",
+      "name": "Только заблокированные",
+      "default": "direct",
+      "proxy": ["blocked-domains"]
+    },
+    {
+      "id": "global",
+      "name": "Весь трафик через VPN",
+      "default": "proxy",
+      "direct": ["private"]
+    }
+  ],
+  "addons": [
+    {
+      "id": "ads",
+      "name": "Блокировка рекламы и трекеров",
+      "action": "reject",
+      "ruleSet": "ads"
+    }
+  ]
+}

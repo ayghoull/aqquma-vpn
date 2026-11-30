@@ -1,0 +1,78 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AQQUMA VPN",
+  "version": "0.6.0",
+  "identifier": "com.aqquma.vpn",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "AQQUMA VPN",
+        "width": 1400,
+        "height": 940,
+        "minWidth": 1100,
+        "minHeight": 760,
+        "center": true,
+        "backgroundColor": "#08090b",
+        "dragDropEnabled": false,
+        "decorations": false,
+        "shadow": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: blob:; font-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
+    "externalBin": [
+      "binaries/sing-box",
+      "binaries/xray"
+    ],
+    "resources": {
+      "binaries/geodata/": "geodata/",
+      "../docs/CORE-LICENSE.txt": "CORE-LICENSE.txt",
+      "../docs/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
+      "../docs/UPSTREAM.md": "UPSTREAM.md",
+      "../docs/GPL-3.0.txt": "GPL-3.0.txt",
+      "../docs/sing-box-1.14.6-source.tar.gz": "source/sing-box-1.14.6-source.tar.gz",
+      "../docs/XRAY-LICENSE.txt": "XRAY-LICENSE.txt",
+      "../docs/xray-26.11.9-source.tar.gz": "source/xray-26.11.9-source.tar.gz"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "languages": [
+          "Russian",
+          "English"
+        ],
+        "displayLanguageSelector": false,
+        "installerHooks": "installer-hooks.nsh"
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAxMDM1MTI4RENBMTE5QkMKUldTOEdhSGNLRkVEQVJtVnNmVlNpcno4cHVxMGJvTUZtRllvVndlNHZodXNZR1g4a2djcm4vbVMK",
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

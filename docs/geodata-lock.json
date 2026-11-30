@@ -1,0 +1,17 @@
+[
+  {
+    "name": "geoip-ru.srs",
+    "sha256": "55869c680cf6489991cbfdf62c2f5da77ea85bf571babddb6cd9c4941d84cbfa",
+    "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/66c864fcfe1535549e0658569cb514dbd35756ba/geoip-ru.srs"
+  },
+  {
+    "name": "geosite-category-ru.srs",
+    "sha256": "4a217ace59b07527bc25bb05bb68cf7b7cbce760d5b479bab0c3cc2273b0ae6f",
+    "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/6befceb67b19adb8bb27812072a6d6f26ca1e2a3/geosite-category-ru.srs"
+  },
+  {
+    "name": "geosite-category-ads-all.srs",
+    "sha256": "5744f0691898c4b91d236f7f2dcb4dc0095149b80a6345a613c6fa28edcba7d1",
+    "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/6befceb67b19adb8bb27812072a6d6f26ca1e2a3/geosite-category-ads-all.srs"
+  }
+]

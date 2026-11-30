@@ -1,0 +1,197 @@
+use crate::{model::Server, platform::ProcessJob};
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::process::{Child, Command};
+pub fn binary() -> PathBuf {
+    crate::updates::active_binary(
+        "xray",
+        if cfg!(debug_assertions) {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("binaries/xray-x86_64-pc-windows-msvc.exe")
+        } else {
+            std::env::current_exe()
+                .unwrap_or_default()
+                .with_file_name("xray.exe")
+        },
+    )
+}
+pub fn convert(o: &Value) -> Value {
+    let protocol = o["type"].as_str().unwrap_or("vless");
+    let tls = &o["tls"];
+    let transport = &o["transport"];
+    let mut stream = json!({"network":"xhttp","security":"none","xhttpSettings":{"host":transport["host"],"path":transport["path"],"mode":transport["mode"]},"sockopt":{"domainStrategy":"UseIP","tcpKeepAliveIdle":60,"tcpKeepAliveInterval":15}});
+    if transport.get("extra").is_some() {
+        stream["xhttpSettings"]["extra"] = transport["extra"].clone();
+    }
+    if tls["reality"]["enabled"] == true {
+        stream["security"] = json!("reality");
+        stream["realitySettings"] = json!({"serverName":tls["server_name"],"fingerprint":tls["utls"]["fingerprint"].as_str().unwrap_or("chrome"),"password":tls["reality"]["public_key"],"shortId":tls["reality"]["short_id"]});
+    } else if tls["enabled"] == true {
+        stream["security"] = json!("tls");
+        let mut settings = json!({"serverName":tls["server_name"],"fingerprint":tls["utls"]["fingerprint"].as_str().unwrap_or("chrome")});
+        if let Some(alpn) = tls.get("alpn") {
+            settings["alpn"] = alpn.clone();
+        }
+        stream["tlsSettings"] = settings;
+    }
+    let settings = if protocol == "trojan" {
+        json!({"servers":[{"address":o["server"],"port":o["server_port"],"password":o["password"]}]})
+    } else {
+        let mut user = json!({"id":o["uuid"]});
+        if protocol == "vless" {
+            user["encryption"] = json!("none");
+            if let Some(flow) = o.get("flow") {
+                user["flow"] = flow.clone();
+            }
+        } else {
+            user["security"] = o["security"].clone();
+        }
+        json!({"vnext":[{"address":o["server"],"port":o["server_port"],"users":[user]}]})
+    };
+    json!({"protocol":protocol,"settings":settings,"streamSettings":stream})
+}
+struct ConfigFile(PathBuf);
+impl Drop for ConfigFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+pub struct Session {
+    child: Child,
+    _job: ProcessJob,
+    _config: ConfigFile,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+    }
+}
+pub fn config(
+    servers: &mut [Server],
+    only: Option<&str>,
+) -> Result<Option<(Value, Vec<u16>)>, String> {
+    let mut inbounds = Vec::new();
+    let mut outbounds = Vec::new();
+    let mut rules = Vec::new();
+    let mut ports = Vec::new();
+    for server in servers
+        .iter_mut()
+        .filter(|s| s.xray.is_object() && only.is_none_or(|id| s.id == id))
+    {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").map_err(|_| "Нет свободного порта Xray")?;
+        let port = listener.local_addr().map_err(|_| "Нет адреса Xray")?.port();
+        let user = uuid::Uuid::new_v4().to_string();
+        let password = uuid::Uuid::new_v4().to_string();
+        let inbound = format!("local-{}", server.id);
+        inbounds.push(json!({"tag":inbound,"listen":"127.0.0.1","port":port,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":user,"pass":password}],"udp":true,"ip":"127.0.0.1"}}));
+        let mut outbound = server.xray.clone();
+        outbound["tag"] = json!(server.id);
+        outbounds.push(outbound);
+        rules.push(json!({"type":"field","inboundTag":[inbound],"outboundTag":server.id}));
+        ports.push(port);
+        server.outbound = json!({"type":"socks","tag":server.id,"server":"127.0.0.1","server_port":port,"version":"5","username":user,"password":password});
+    }
+    if inbounds.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((
+        json!({"log":{"loglevel":"warning"},"dns":{"servers":["1.1.1.1","8.8.8.8"],"queryStrategy":"UseIP"},"inbounds":inbounds,"outbounds":outbounds,"routing":{"domainStrategy":"AsIs","rules":rules}}),
+        ports,
+    )))
+}
+impl Session {
+    pub async fn start(
+        dir: &Path,
+        servers: &mut [Server],
+        only: Option<&str>,
+    ) -> Result<Option<Self>, String> {
+        let Some((config, ports)) = config(servers, only)? else {
+            return Ok(None);
+        };
+        #[cfg(test)]
+        let config = {
+            let mut config = config;
+            config["log"]["loglevel"] = json!("debug");
+            config
+        };
+        let path = dir.join(format!(
+            "xray-{}-{}.json",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, config.to_string())
+            .map_err(|_| "Не удалось сохранить конфигурацию Xray")?;
+        let file = ConfigFile(path);
+        let bin = binary();
+        let mut check = Command::new(&bin);
+        check
+            .args(["run", "-test", "-c"])
+            .arg(&file.0)
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        check.creation_flags(0x08000000);
+        let output = tokio::time::timeout(Duration::from_secs(6), check.output())
+            .await
+            .map_err(|_| "Xray не завершил проверку")?
+            .map_err(|_| "Не найден Xray. Переустановите клиент.")?;
+        if !output.status.success() {
+            return Err("Xray отклонил XHTTP-профиль. Обновите подписку.".into());
+        }
+        let job = ProcessJob::new()?;
+        let mut command = Command::new(&bin);
+        command
+            .args(["run", "-c"])
+            .arg(&file.0)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        #[cfg(test)]
+        {
+            let log = std::fs::File::create(dir.join("hybrid-test.log")).map_err(|_| "Test log")?;
+            command
+                .stdout(log.try_clone().map_err(|_| "Test log")?)
+                .stderr(log);
+        }
+        let child = command.spawn().map_err(|_| "Не удалось запустить Xray")?;
+        job.assign(child.id().ok_or("Не найден процесс Xray")?)?;
+        let mut session = Self {
+            child,
+            _job: job,
+            _config: file,
+        };
+        for port in ports {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    if session
+                        .child
+                        .try_wait()
+                        .map_err(|_| "Ошибка состояния Xray")?
+                        .is_some()
+                    {
+                        return Err("Xray завершился при запуске".to_string());
+                    }
+                    if tokio::net::TcpStream::connect(("127.0.0.1", port))
+                        .await
+                        .is_ok()
+                    {
+                        return Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .map_err(|_| "Локальный вход Xray не запустился")??;
+        }
+        Ok(Some(session))
+    }
+    pub fn exited(&mut self) -> bool {
+        self.child.try_wait().map_or(true, |s| s.is_some())
+    }
+}

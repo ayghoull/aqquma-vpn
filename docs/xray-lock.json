@@ -1,0 +1,9 @@
+{
+  "version": "26.11.9",
+  "release": "https://github.com/XTLS/Xray-core/releases/tag/v26.11.9",
+  "archive": "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip",
+  "archiveSha256": "1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d",
+  "executableSha256": "1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185",
+  "source": "https://github.com/XTLS/Xray-core/archive/refs/tags/v26.11.9.tar.gz",
+  "sourceSha256": "d5a47bed1b85e1cdfe3cb2f88a02e2db7144f0f8bee541d20b84fafa8fdf6c8d"
+}

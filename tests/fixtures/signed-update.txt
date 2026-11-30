@@ -1,0 +1,1 @@
+AQQUMA updater signature verification fixture; not an executable.

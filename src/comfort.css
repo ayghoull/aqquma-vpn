@@ -1,0 +1,1157 @@
+@font-face {
+  font-family: "AQQUMA SF";
+  src: url("/fonts/SF-Pro-Expanded-Black.ttf") format("truetype");
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+:root {
+  font-family: "AQQUMA SF", "Inter Variable", "Segoe UI", sans-serif;
+  font-size: 14px;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+}
+body {
+  user-select: none;
+  -webkit-user-select: none;
+}
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+  font-family: "Inter Variable", "Segoe UI", sans-serif;
+  font-size: 14px;
+}
+img {
+  -webkit-user-drag: none;
+  user-drag: none;
+}
+button {
+  font-family: inherit;
+}
+.window-root {
+  min-width: 1040px;
+  min-height: 720px;
+}
+.titlebar {
+  height: 64px;
+  padding-left: 24px;
+  background: #090b0ee8;
+  backdrop-filter: blur(30px);
+}
+.workspace {
+  height: calc(100% - 64px);
+}
+.brand > span {
+  font-size: 20px;
+  letter-spacing: -0.7px;
+}
+.brand-vpn {
+  font-size: 14px;
+  letter-spacing: 1.4px;
+}
+.brand > img {
+  width: 39px;
+  height: 37px;
+}
+.top-navigation {
+  gap: 11px;
+}
+.top-navigation button {
+  width: 43px;
+  height: 40px;
+}
+.top-navigation button svg {
+  width: 22px;
+  height: 22px;
+}
+.window-buttons button {
+  width: 36px;
+  height: 33px;
+}
+.header-status {
+  font-size: 14px;
+}
+.demo-chip {
+  font-size: 14px;
+}
+.server-pane {
+  width: 338px;
+  background: #0b0e12c7;
+  backdrop-filter: blur(28px);
+  padding: 0 18px;
+}
+.server-heading {
+  padding-top: 22px;
+}
+.server-heading h2 {
+  font-size: 23px;
+}
+.server-heading h2 > span {
+  font-size: 14px;
+}
+.icon-button {
+  height: 35px;
+  width: 35px;
+}
+.globe-section {
+  height: 256px;
+}
+.globe-view {
+  height: 234px;
+  filter: drop-shadow(0 0 18px rgba(var(--accent-rgb), 0.035));
+}
+.globe-pin {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  padding: 5px 8px;
+  backdrop-filter: blur(12px);
+  background: #111a21a8;
+  border-color: #ffffff0d;
+}
+.globe-pin .flag {
+  width: 18px;
+  height: 14px;
+}
+.globe-caption {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  letter-spacing: 1.1px;
+}
+.globe-caption span:last-child {
+  font-size: 14px;
+}
+.server-search {
+  height: 42px;
+  margin-bottom: 10px;
+  border-radius: 11px;
+  background: #ffffff04;
+}
+.server-search input {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.server-search kbd {
+  font-size: 14px;
+}
+.server-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  margin: 0 0 15px;
+}
+.server-tool {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 13px;
+  font-size: 14px;
+  border: 1px solid #ffffff08;
+  background: #ffffff04;
+  color: #9eaeb8;
+  border-radius: 10px;
+  flex: 1;
+}
+.server-tool:hover {
+  background: rgba(var(--accent-rgb), 0.07);
+  border-color: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent);
+}
+.list-caption {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  letter-spacing: 0.9px;
+}
+.list-caption span {
+  font-size: 14px;
+}
+.server-main {
+  padding: 13px 9px;
+  gap: 10px;
+}
+.server-info strong {
+  font-size: 14px;
+  letter-spacing: -0.25px;
+}
+.server-info > small {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.flag {
+  width: 29px;
+  height: 22px;
+}
+.ping {
+  font-size: 14px;
+}
+.ping small {
+  font-size: 14px;
+}
+.server-chevron {
+  width: 18px;
+}
+.server-load {
+  font-size: 14px;
+  font-family: "Inter Variable", sans-serif;
+}
+.server-row.is-selected {
+  background: rgba(var(--accent-rgb), 0.065);
+  backdrop-filter: blur(16px);
+}
+.access-card {
+  padding: 15px 11px;
+  border-radius: 14px;
+  background: linear-gradient(120deg, #ffffff07, #ffffff02);
+  backdrop-filter: blur(22px);
+}
+.access-card strong {
+  font-size: 14px;
+}
+.access-card small {
+  font-size: 14px;
+  font-family: "Inter Variable", sans-serif;
+}
+.access-symbol {
+  width: 35px;
+  height: 37px;
+}
+.sidebar-footer {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+.sidebar-footer button {
+  font-size: 14px;
+}
+.empty-servers strong {
+  font-size: 14px;
+}
+.empty-servers p,
+.empty-servers .text-button {
+  font-size: 14px;
+}
+.empty-hint {
+  font-size: 14px;
+}
+.main-pane {
+  background: linear-gradient(135deg, #10161a, #141820 70%, #101c20);
+}
+.ambient-background {
+  background:
+    radial-gradient(
+      ellipse at 82% 3%,
+      rgba(var(--accent-rgb), 0.1),
+      transparent 63%
+    ),
+    radial-gradient(ellipse at 18% 85%, #a9b8d30c, transparent 65%);
+}
+.ambient-background:after {
+  width: 900px;
+  height: 750px;
+  left: 2%;
+  top: 5%;
+  background:
+    radial-gradient(
+      ellipse at 25% 42%,
+      rgba(var(--accent-rgb), 0.1),
+      transparent 55%
+    ),
+    radial-gradient(ellipse at 80% 25%, #d4e3ed0e, transparent 52%);
+  filter: blur(65px);
+}
+.main-scroll {
+  padding: 33px 38px 23px;
+}
+.eyebrow {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  letter-spacing: 2px;
+}
+.home-hero {
+  min-height: 225px;
+}
+.home-hero h1 {
+  font-size: 46px;
+  letter-spacing: -2px;
+  line-height: 1.14;
+  white-space: normal;
+}
+.hero-copy > p {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.8;
+  margin-top: 17px;
+}
+.home-hero:after {
+  background: linear-gradient(90deg, #11171b55, #11171b33 45%, transparent 80%);
+}
+.halftone-butterfly {
+  opacity: 0.26;
+  filter: blur(0.6px) drop-shadow(0 0 26px rgba(var(--accent-rgb), 0.09));
+  width: 330px;
+  height: 286px;
+  right: -20px;
+}
+.hero-connection small {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.section-heading {
+  margin-bottom: 19px;
+}
+.section-heading h2 {
+  font-size: 20px;
+  letter-spacing: -0.7px;
+}
+.text-button {
+  font-size: 14px;
+  line-height: 1.6;
+  gap: 6px;
+}
+.subtle-label {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px !important;
+}
+.route-cards {
+  gap: 19px;
+}
+.artwork-frame {
+  height: 128px;
+  background: rgba(255, 255, 255, 0.025) !important;
+  border: 1px solid #ffffff05;
+  backdrop-filter: blur(22px);
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 #ffffff04,
+    0 10px 35px #0000000a;
+}
+.route-artwork {
+  opacity: 0.6;
+  filter: blur(0.25px);
+}
+.route-card strong {
+  font-size: 16px;
+  margin-top: 14px;
+}
+.route-card > small {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.65;
+  color: #8b98a7;
+}
+.artwork-check {
+  width: 22px;
+  height: 22px;
+}
+.session-section {
+  margin-top: 29px;
+}
+.session-stats {
+  padding-top: 18px;
+}
+.session-stats > div > span {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.session-stats strong {
+  font-size: 25px;
+  margin-top: 12px;
+}
+.session-stats strong > small {
+  font-size: 14px;
+}
+.session-stats strong.mono {
+  font-size: 24px;
+}
+.session-stats p {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  margin-top: 8px;
+}
+.demo-note {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  padding: 11px 13px;
+  line-height: 1.6;
+  backdrop-filter: blur(15px);
+}
+.demo-note > button {
+  font-size: 14px;
+}
+.control-dock {
+  margin: 14px 25px 21px;
+  padding: 17px 19px;
+  background: linear-gradient(115deg, #7c929223, #71859115);
+  backdrop-filter: blur(42px) saturate(130%);
+  border-color: #ffffff12;
+  box-shadow:
+    inset 0 1px 0 #ffffff08,
+    0 12px 42px #00000030;
+  border-radius: 27px;
+}
+.dock-server .flag {
+  width: 38px;
+  height: 29px;
+}
+.dock-server strong {
+  font-size: 14px;
+}
+.dock-server small {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dock-power {
+  height: 47px;
+  min-width: 162px;
+  border-radius: 16px;
+  font-size: 14px;
+  gap: 10px;
+  box-shadow: 0 0 35px rgba(var(--accent-rgb), 0.13);
+}
+.dock-timer {
+  font-size: 14px;
+}
+.mode-switch {
+  padding: 4px;
+  backdrop-filter: blur(18px);
+  background: #03070c36;
+}
+.mode-switch button {
+  min-width: 51px;
+  height: 34px;
+  font-size: 14px;
+  padding: 0 13px;
+}
+.dock-right {
+  gap: 17px;
+}
+.page-heading h1 {
+  font-size: 38px;
+  line-height: 1.2;
+  letter-spacing: -1.3px;
+}
+.page-heading p {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.8;
+}
+.page-heading .eyebrow {
+  font-size: 14px;
+}
+.routing-columns {
+  gap: 25px;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 0.9fr);
+}
+.small-heading,
+.rules-panel .section-heading h2 {
+  font-size: 14px;
+}
+.preset-option {
+  padding: 18px 14px;
+  gap: 13px;
+  background: #ffffff03;
+  backdrop-filter: blur(24px);
+  border-radius: 14px;
+}
+.preset-option strong {
+  font-size: 14px;
+  line-height: 1.7;
+}
+.preset-option small {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.75;
+}
+.radio {
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+}
+.setting-row {
+  padding: 25px 0;
+}
+.setting-row strong {
+  font-size: 14px;
+  line-height: 1.6;
+}
+.setting-row p {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.switch {
+  width: 42px;
+  height: 25px;
+  padding: 4px;
+}
+.switch > span {
+  width: 17px;
+  height: 17px;
+}
+.switch.is-on > span {
+  transform: translateX(17px);
+}
+.button {
+  min-height: 43px;
+  font-size: 14px;
+  padding: 12px 18px;
+  gap: 9px;
+}
+.footnote {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px !important;
+  line-height: 1.85 !important;
+  color: #7d8a9c !important;
+}
+.rules-panel {
+  background: #ffffff03;
+  backdrop-filter: blur(24px);
+  border-radius: 16px;
+  padding: 20px;
+}
+.rule-form > label,
+.rule-form input,
+.rule-form select {
+  font-size: 14px;
+}
+.rule-form > label > span {
+  font-family: "Inter Variable", sans-serif;
+}
+.rule-form input {
+  height: 42px;
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.select-trigger {
+  font-size: 14px;
+  height: 42px;
+  line-height: 1.5;
+  min-width: 0;
+  white-space: normal;
+}
+.select-menu {
+  background: #29313bf2;
+  backdrop-filter: blur(35px);
+  padding: 6px;
+}
+.select-menu > button {
+  font-size: 14px;
+  padding: 13px 11px;
+}
+.rule-row code {
+  font-size: 14px;
+  line-height: 1.8;
+}
+.rule-row > span > small,
+.rule-row > small {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.rules-list {
+  max-height: 250px;
+}
+.empty-rules p {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.settings-section .section-heading h2,
+.settings-section > h2 {
+  font-size: 18px;
+}
+.accent-swatches > button {
+  padding: 16px 6px 13px;
+  background: #ffffff03;
+  backdrop-filter: blur(18px);
+  border-radius: 15px;
+}
+.accent-swatches > button > span {
+  width: 30px;
+  height: 30px;
+  margin-bottom: 12px;
+}
+.accent-swatches > button > small {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.setting-row > .select-control {
+  width: 190px;
+}
+.about-line > span {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.permission-note {
+  padding: 18px;
+  background: #ffffff04;
+  backdrop-filter: blur(24px);
+  border-radius: 13px;
+}
+.permission-note p,
+.permission-note strong,
+.permission-note .text-button {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.8;
+}
+.about-line > .text-button {
+  font-size: 14px;
+}
+.console-heading > span,
+.console-heading .text-button {
+  font-size: 14px;
+}
+.console {
+  padding: 20px;
+  min-height: 330px;
+  max-height: calc(100dvh - 420px);
+  background: #03091150;
+  backdrop-filter: blur(22px);
+}
+.log-line {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 14px;
+  line-height: 1.85;
+  gap: 14px;
+  padding: 6px 0;
+}
+.log-line time,
+.log-line > span {
+  font-size: 14px;
+}
+.log-line > span {
+  width: 43px;
+}
+.console-empty p {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.notice {
+  max-width: min(720px, calc(100vw - 420px));
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.7;
+  padding: 17px 19px;
+  background: #2c3946c9;
+  backdrop-filter: blur(38px);
+  bottom: 122px;
+  left: calc(50% + 160px);
+  border-radius: 16px;
+}
+.notice > span {
+  max-width: 610px;
+}
+.connection-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid #c7ad6f28;
+  background: #b8a26c08;
+  border-radius: 12px;
+  padding: 14px;
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.8;
+  color: #c7ba9b;
+  margin: 13px 0;
+}
+.connection-error {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.connection-error button {
+  font-size: 14px;
+}
+dialog {
+  max-width: 540px;
+  background: linear-gradient(130deg, #26343eea, #16222beb);
+  backdrop-filter: blur(38px);
+  border-color: #ffffff16;
+  border-radius: 24px;
+}
+dialog::backdrop {
+  backdrop-filter: blur(16px);
+  background: #03060999;
+}
+.dialog-inner {
+  padding: 30px;
+}
+.dialog-heading h2 {
+  font-size: 23px;
+  line-height: 1.4;
+}
+.dialog-copy p,
+.subscription-form > p {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.85;
+}
+.dialog-copy > small {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.subscription-form > label {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.subscription-input {
+  height: 48px;
+}
+.subscription-input > input {
+  font-size: 14px;
+}
+.privacy-note {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.8;
+}
+.form-error {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px !important;
+}
+.subscription-summary > p,
+.profile-warnings summary {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.profile-warnings p {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.8;
+}
+.tray-heading .brand > span {
+  font-size: 16px;
+}
+.tray-state {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.tray-servers > button > span:nth-child(2) {
+  font-size: 14px;
+}
+.tray-servers small {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.tray-servers > p,
+.tray-error {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.tray-actions .text-button {
+  font-size: 14px;
+}
+.tray-panel {
+  background: linear-gradient(130deg, #24343be8, #131d28e8);
+  backdrop-filter: blur(35px);
+}
+.applications-policy {
+  display: flex;
+  align-items: center;
+  gap: 25px;
+  justify-content: space-between;
+  padding: 23px;
+  border: 1px solid #ffffff0b;
+  background: #ffffff03;
+  backdrop-filter: blur(25px);
+  border-radius: 17px;
+  margin-bottom: 20px;
+}
+.applications-policy h2 {
+  font-size: 15px;
+}
+.applications-policy p {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.7;
+  margin-top: 9px;
+  max-width: 390px;
+}
+.applications-policy > .select-control {
+  width: 278px;
+  flex-shrink: 0;
+}
+.app-list-heading {
+  margin-top: 27px;
+}
+.app-list-heading h2 {
+  font-size: 17px;
+}
+.app-list-heading h2 small {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  color: #788b99;
+  margin-left: 9px;
+}
+.configured-apps {
+  border: 1px solid #ffffff09;
+  border-radius: 17px;
+  background: #ffffff02;
+  backdrop-filter: blur(22px);
+  overflow: hidden;
+}
+.configured-app {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 16px 18px;
+  border-bottom: 1px solid #ffffff07;
+}
+.configured-app:last-child {
+  border: 0;
+}
+.configured-app > div {
+  flex: 1;
+  min-width: 0;
+}
+.application-symbol {
+  display: grid;
+  place-items: center;
+  width: 39px;
+  height: 42px;
+  background: rgba(var(--accent-rgb), 0.07);
+  color: var(--accent);
+  border-radius: 11px;
+}
+.configured-app strong {
+  display: block;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.configured-app small {
+  display: block;
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  color: #788c9e;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.empty-application-list {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 16px;
+  padding: 40px 20px;
+  color: #647c89;
+}
+.empty-application-list strong {
+  font-size: 16px;
+  color: #b8c8d1;
+}
+.empty-application-list p {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.8;
+}
+.application-policy-caption {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  color: #8b9cab;
+  line-height: 1.7;
+}
+.application-page .page-actions {
+  margin-top: 23px;
+  gap: 20px;
+}
+dialog:has(.app-picker) {
+  max-width: 760px;
+  width: calc(100vw - 60px);
+}
+.picker-tabs {
+  display: flex;
+  gap: 5px;
+  margin: 22px 0;
+  background: #03080d50;
+  padding: 5px;
+  border-radius: 12px;
+}
+.picker-tabs > button {
+  flex: 1;
+  padding: 10px 8px;
+  font-size: 14px;
+  border-radius: 8px;
+  color: #8297a7;
+}
+.picker-tabs > button[aria-selected="true"] {
+  background: #ffffff0b;
+  color: var(--accent);
+}
+.picker-search {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  border: 1px solid #ffffff0c;
+  background: #070e1555;
+  padding: 3px 10px;
+  border-radius: 11px;
+  color: #8397a9;
+}
+.picker-search input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  background: none;
+  border: 0;
+  outline: none;
+  color: #d4e0e9;
+}
+.picker-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 14px 3px 9px;
+  gap: 15px;
+}
+.picker-toolbar > span {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  color: #7e98ab;
+}
+.picker-list {
+  height: 310px;
+  overflow: auto;
+  margin-bottom: 19px;
+}
+.picker-app {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  padding: 14px 10px;
+  border-radius: 10px;
+  text-align: left;
+  border: 1px solid transparent;
+}
+.picker-app:hover {
+  background: #ffffff04;
+}
+.picker-app.selected {
+  background: rgba(var(--accent-rgb), 0.055);
+  border-color: rgba(var(--accent-rgb), 0.13);
+}
+.picker-app > svg:first-child {
+  color: #708796;
+}
+.picker-app.selected > svg:first-child {
+  color: var(--accent);
+}
+.picker-app > span {
+  flex: 1;
+  min-width: 0;
+}
+.picker-app strong {
+  font-size: 14px;
+  display: block;
+  line-height: 1.6;
+}
+.picker-app small {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #7c93a7;
+  display: block;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+}
+.picker-loading {
+  height: 100%;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 14px;
+  color: var(--accent);
+}
+.picker-loading p,
+.picker-empty {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.picker-empty {
+  text-align: center;
+  padding: 40px 10px;
+  color: #879bab;
+}
+.path-picker {
+  display: grid;
+  gap: 17px;
+}
+.path-picker p {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 14px;
+}
+.path-picker label {
+  font-size: 14px;
+  color: #a6bac9;
+}
+.path-picker textarea {
+  height: 130px;
+  resize: vertical;
+  width: 100%;
+  background: #060d1455;
+  border: 1px solid #ffffff12;
+  border-radius: 12px;
+  padding: 14px;
+  color: #ccdeeb;
+  font-size: 14px;
+  line-height: 1.8;
+}
+@media (max-width: 1200px) {
+  .server-pane {
+    width: 308px;
+    padding: 0 14px;
+  }
+  .brand > span {
+    font-size: 18px;
+  }
+  .titlebar {
+    padding-left: 18px;
+  }
+  .top-navigation {
+    left: 49%;
+    gap: 7px;
+  }
+  .top-navigation button {
+    width: 38px;
+  }
+  .header-status {
+    display: none;
+  }
+  .main-scroll {
+    padding: 29px 26px 22px;
+  }
+  .home-hero h1 {
+    font-size: 36px;
+    letter-spacing: -1.5px;
+  }
+  .home-hero {
+    min-height: 215px;
+  }
+  .section-heading h2 {
+    font-size: 17px;
+  }
+  .route-card strong {
+    font-size: 14px;
+  }
+  .route-card > small {
+    font-size: 14px;
+  }
+  .artwork-frame {
+    height: 115px;
+  }
+  .session-stats strong {
+    font-size: 23px;
+  }
+  .session-stats strong.mono {
+    font-size: 21px;
+  }
+  .dock-timer {
+    display: none;
+  }
+  .dock-server strong {
+    font-size: 14px;
+  }
+  .dock-power {
+    min-width: 145px;
+    padding: 0 13px;
+  }
+  .mode-switch button {
+    min-width: 44px;
+    padding: 0 8px;
+  }
+  .control-dock {
+    margin: 13px 20px 18px;
+    padding: 16px;
+  }
+  .dock-right {
+    flex: 0;
+  }
+  .dock-server small {
+    max-width: 150px;
+  }
+  .applications-policy {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 17px;
+  }
+  .applications-policy > .select-control {
+    width: 100%;
+  }
+  .routing-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 25px;
+  }
+  .rules-panel {
+    max-width: none;
+  }
+  .server-info strong {
+    font-size: 14px;
+  }
+  .server-info > small {
+    font-size: 14px;
+  }
+  .page-heading h1 {
+    font-size: 31px;
+  }
+  .log-line {
+    font-size: 14px;
+    gap: 10px;
+  }
+  .log-line time {
+    font-size: 14px;
+  }
+  .log-line > span {
+    font-size: 14px;
+    width: 37px;
+  }
+}
+@media (max-height: 820px) {
+  .globe-section {
+    height: 220px;
+  }
+  .globe-view {
+    height: 198px;
+  }
+  .server-heading {
+    padding-top: 17px;
+  }
+  .server-main {
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+  .server-toolbar {
+    margin-bottom: 13px;
+  }
+  .main-scroll {
+    padding-top: 25px;
+  }
+  .home-hero {
+    min-height: 205px;
+  }
+  .halftone-butterfly {
+    height: 255px;
+  }
+  .page-heading {
+    margin-bottom: 25px;
+  }
+  .control-dock {
+    margin-bottom: 15px;
+  }
+}

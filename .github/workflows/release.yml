@@ -1,0 +1,42 @@
+name: Signed Windows release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - name: Download pinned cores and data
+        run: ./scripts/download-core.ps1
+      - name: Configure GitHub channel
+        run: node scripts/update-channel.mjs $env:GITHUB_REPOSITORY
+      - name: Validate Rust
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo test --locked --manifest-path src-tauri/Cargo.toml -- --test-threads=1
+      - name: Build signed Windows installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run desktop:build
+      - name: Prepare release manifest
+        run: node scripts/release-manifest.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AQQUMA-Windows-signed
+          path: release/*
+      - name: Publish tagged release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME release/* --verify-tag --title "AQQUMA VPN $env:GITHUB_REF_NAME" --notes-file docs/RELEASE-NOTES.md

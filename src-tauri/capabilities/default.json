@@ -1,0 +1,6 @@
+{
+  "identifier": "main-capability",
+  "description": "Only the local main window. No shell, filesystem or HTTP frontend APIs.",
+  "windows": ["main", "tray-panel"],
+  "permissions": ["core:default"]
+}

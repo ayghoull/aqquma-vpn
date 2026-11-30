@@ -1,0 +1,21 @@
+node_modules/
+dist/
+.downloads/
+.test-data/
+src-tauri/target/
+src-tauri/binaries/*.exe
+*.log
+*.encrypted
+*.secret
+
+release/
+*.key
+*.key.pub
+
+
+# Local inspection reports and private build state
+docs/INSTALLED-VPN-REVIEW.md
+docs/real-*-check.json
+docs/native-check.json
+docs/ui-check.json
+docs/feature-check.json

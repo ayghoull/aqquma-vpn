@@ -1,0 +1,526 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod applications;
+mod autopilot;
+mod core;
+mod diagnostics;
+mod elevation;
+mod hybrid;
+#[cfg(test)]
+mod integration_tests;
+mod latency;
+mod location;
+mod metrics;
+mod model;
+mod platform;
+mod routing;
+mod sound;
+mod storage;
+mod subscription;
+mod tcp_ping;
+mod telemetry;
+mod tray;
+mod updates;
+use crate::{
+    core::{Engine, Shared},
+    model::*,
+};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use tauri::{Manager, State};
+use tauri_plugin_autostart::ManagerExt;
+use tokio::sync::Mutex;
+
+#[tauri::command]
+async fn list_applications(source: String) -> Result<Vec<Application>, String> {
+    applications::list(&source).await
+}
+#[tauri::command]
+async fn pick_applications() -> Result<Vec<Application>, String> {
+    applications::pick().await
+}
+pub struct AppState {
+    engine: Shared,
+    operation: Mutex<()>,
+    latency_lock: Mutex<()>,
+    update_lock: Mutex<()>,
+    quitting: AtomicBool,
+    close_to_tray: AtomicBool,
+}
+
+#[tauri::command]
+async fn get_state(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    Ok(state.engine.lock().await.snapshot())
+}
+#[tauri::command]
+async fn set_user_location(
+    mut location: UserLocation,
+    state: State<'_, AppState>,
+) -> Result<Snapshot, String> {
+    if location.source != "device" {
+        return Err("Ожидаются координаты устройства".into());
+    }
+    location::validate(&location)?;
+    location.updated_at = now();
+    let mut e = state.engine.lock().await;
+    e.user_location = Some(location);
+    e.emit();
+    Ok(e.snapshot())
+}
+#[tauri::command]
+async fn locate_user(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let _operation = state.operation.lock().await;
+    {
+        let e = state.engine.lock().await;
+        if e.app.config().identifier.ends_with(".preview") {
+            return Err("Preview не запрашивает геолокацию по сети".into());
+        }
+        if e.status != "disconnected" && e.status != "error" {
+            return Err("Координаты по IP определяются до включения VPN. Используйте геолокацию устройства или сохранённую точку.".into());
+        }
+    }
+    let location = location::by_ip().await?;
+    let mut e = state.engine.lock().await;
+    e.user_location = Some(location);
+    e.emit();
+    Ok(e.snapshot())
+}
+#[tauri::command]
+fn preview_sound(profile: String, connected: bool) -> Result<(), String> {
+    if sound::samples(&profile, connected).is_none() {
+        return Err("Неизвестный звук".into());
+    }
+    sound::play(&profile, connected);
+    Ok(())
+}
+async fn connect_impl(state: &AppState, id: &str) -> Result<Snapshot, String> {
+    let _op = state.operation.lock().await;
+    let mut e = state.engine.lock().await;
+    e.cancel_reconnect();
+    e.connect(id, state.engine.clone()).await?;
+    Ok(e.snapshot())
+}
+#[tauri::command]
+async fn connect_server(id: String, state: State<'_, AppState>) -> Result<Snapshot, String> {
+    connect_impl(&state, &id).await
+}
+#[tauri::command]
+async fn disconnect(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let _op = state.operation.lock().await;
+    let mut e = state.engine.lock().await;
+    e.stop().await?;
+    Ok(e.snapshot())
+}
+#[tauri::command]
+async fn import_subscription(url: String, state: State<'_, AppState>) -> Result<Snapshot, String> {
+    subscription::validate_url(&url)?;
+    if state
+        .engine
+        .lock()
+        .await
+        .app
+        .config()
+        .identifier
+        .ends_with(".preview")
+    {
+        return Err("Демонстрационный запуск не импортирует подписки".into());
+    }
+    let _op = state.operation.lock().await;
+    let device = state.engine.lock().await.secret.device.clone();
+    let mut sub = subscription::fetch(&url, &device).await?;
+    telemetry::update(&mut sub.servers).await;
+    replace_subscription(&state, url.trim().into(), sub).await
+}
+async fn replace_subscription(
+    state: &AppState,
+    url: String,
+    sub: Subscription,
+) -> Result<Snapshot, String> {
+    let mut e = state.engine.lock().await;
+    let was_connected = e.status == "connected";
+    let selected = e
+        .selected
+        .clone()
+        .filter(|id| sub.servers.iter().any(|s| &s.id == id))
+        .or_else(|| sub.servers.first().map(|s| s.id.clone()));
+    let replacement = storage::Secrets {
+        url,
+        device: e.secret.device.clone(),
+        subscription: Some(sub),
+    };
+    storage::save(&e.dir, &replacement)?;
+    if was_connected {
+        e.stop().await?;
+    }
+    e.secret = replacement;
+    e.selected = selected;
+    e.error = None;
+    e.log("info", "Подписка AQQUMA обновлена");
+    if was_connected {
+        if let Some(id) = e.selected.clone() {
+            e.connect(&id, state.engine.clone()).await?;
+        }
+    }
+    e.emit();
+    Ok(e.snapshot())
+}
+#[tauri::command]
+async fn refresh_subscription(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let _op = state.operation.lock().await;
+    let (url, device) = {
+        let e = state.engine.lock().await;
+        (e.secret.url.clone(), e.secret.device.clone())
+    };
+    if url.is_empty() {
+        return Err("Сначала добавьте подписку".into());
+    }
+    let mut sub = subscription::fetch(&url, &device).await?;
+    telemetry::update(&mut sub.servers).await;
+    replace_subscription(&state, url, sub).await
+}
+#[tauri::command]
+async fn forget_subscription(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let _op = state.operation.lock().await;
+    let mut e = state.engine.lock().await;
+    e.stop().await?;
+    e.secret.url.clear();
+    e.secret.subscription = None;
+    storage::save(&e.dir, &e.secret)?;
+    e.selected = None;
+    e.emit();
+    Ok(e.snapshot())
+}
+#[tauri::command]
+async fn save_preferences(
+    preferences: Preferences,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<Snapshot, String> {
+    routing::validate(&preferences.routing)?;
+    if !["off", "air", "glass", "digital", "soft"].contains(&preferences.sound_profile.as_str()) {
+        return Err("Неизвестный стиль звука".into());
+    }
+    if !["teal", "blue", "violet", "rose", "amber", "lime"].contains(&preferences.accent.as_str()) {
+        return Err("Неизвестный цветовой акцент".into());
+    }
+    if !["proxy", "tun"].contains(&preferences.mode.as_str()) {
+        return Err("Неизвестный режим".into());
+    }
+    let _op = state.operation.lock().await;
+    let mut e = state.engine.lock().await;
+    if preferences.autostart != e.prefs.autostart {
+        let result = if platform::is_admin() && elevation::task_available() {
+            elevation::configure_autostart(preferences.autostart)
+        } else {
+            if preferences.autostart {
+                app.autolaunch().enable()
+            } else {
+                app.autolaunch().disable()
+            }
+            .map_err(|_| "Не удалось изменить автозапуск Windows".to_string())
+        };
+        result.map_err(|_| "Не удалось изменить автозапуск Windows")?;
+    }
+    storage::save_preferences(&e.dir, &preferences)?;
+    let restart = e.status == "connected"
+        && (preferences.mode != e.prefs.mode
+            || serde_json::to_value(&preferences.routing).unwrap()
+                != serde_json::to_value(&e.prefs.routing).unwrap());
+    if restart {
+        e.stop().await?;
+    }
+    state
+        .close_to_tray
+        .store(preferences.close_to_tray, Ordering::Relaxed);
+    e.prefs = preferences;
+    if restart {
+        if let Some(id) = e.selected.clone() {
+            e.connect(&id, state.engine.clone()).await?;
+        }
+    }
+    e.emit();
+    Ok(e.snapshot())
+}
+#[tauri::command]
+async fn measure_servers(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let _guard = state.latency_lock.lock().await;
+    latency::measure(state.engine.clone(), false).await?;
+    Ok(state.engine.lock().await.snapshot())
+}
+#[tauri::command]
+async fn update_routing(state: State<'_, AppState>) -> Result<String, String> {
+    let _op = state.operation.lock().await;
+    // A fixed first-party endpoint; arbitrary rule/config URLs never reach the core.
+    let r = subscription::http_client()?
+        .get("https://aqquma.online/desktop/routing-v1.json")
+        .send()
+        .await
+        .map_err(|_| "Не удалось связаться с сервером маршрутизации")?;
+    if !r.status().is_success() {
+        return Err("Пакет маршрутизации для ПК ещё не опубликован на сервере AQQUMA. Встроенные правила продолжают работать.".into());
+    }
+    let bytes = subscription::bounded_body(r).await?;
+    let catalog: routing::Catalog = serde_json::from_slice(&bytes)
+        .map_err(|_| "Сервер вернул неизвестный формат маршрутизации")?;
+    routing::validate_catalog(&catalog)?;
+    let mut e = state.engine.lock().await;
+    let version = catalog.version.clone();
+    let path = e.dir.join("routing.json");
+    std::fs::write(path, &bytes).map_err(|_| "Не удалось сохранить маршрутизацию")?;
+    let connected = e.status == "connected";
+    if connected {
+        e.stop().await?;
+    }
+    e.catalog = catalog;
+    if connected {
+        if let Some(id) = e.selected.clone() {
+            e.connect(&id, state.engine.clone()).await?;
+        }
+    }
+    e.log("info", "Набор маршрутизации обновлён с сервера AQQUMA");
+    e.emit();
+    Ok(version)
+}
+#[tauri::command]
+async fn clear_logs(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let mut e = state.engine.lock().await; // Clear by retaining no sensitive historical export.
+    e.clear_log();
+    e.emit();
+    Ok(e.snapshot())
+}
+#[tauri::command]
+fn environment(app: tauri::AppHandle) -> serde_json::Value {
+    serde_json::json!({"isAdmin":platform::is_admin(),"platform":"windows","version":"0.6.0","preview":app.config().identifier.ends_with(".preview"),"adminLaunchConfigured":elevation::task_available()})
+}
+#[tauri::command]
+async fn restart_as_admin(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let _op = state.operation.lock().await;
+    state.engine.lock().await.stop().await?;
+    platform::elevate()?;
+    state.quitting.store(true, Ordering::Relaxed);
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+async fn window_control(
+    action: String,
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    match action.as_str() {
+        "drag" => window
+            .start_dragging()
+            .map_err(|_| "Не удалось переместить окно".into()),
+        "minimize" => window
+            .minimize()
+            .map_err(|_| "Не удалось свернуть окно".into()),
+        "maximize" => {
+            let max = window.is_maximized().unwrap_or(false);
+            if max {
+                window.unmaximize()
+            } else {
+                window.maximize()
+            }
+            .map_err(|_| "Не удалось изменить размер окна".into())
+        }
+        "close" => window.close().map_err(|_| "Не удалось закрыть окно".into()),
+        "show-main" => {
+            show(&app);
+            if let Some(w) = app.get_webview_window("tray-panel") {
+                let _ = w.hide();
+            }
+            Ok(())
+        }
+        "tray" => tray::show_panel(&app, None).map_err(|_| "Не удалось открыть панель трея".into()),
+        "quit" => {
+            exit_clean(app);
+            Ok(())
+        }
+        _ => Err("Неизвестное действие окна".into()),
+    }
+}
+fn show(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+fn exit_clean(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let _op = state.operation.lock().await;
+        let _ = state.engine.lock().await.stop().await;
+        state.quitting.store(true, Ordering::Relaxed);
+        app.exit(0);
+    });
+}
+
+fn main() {
+    if elevation::entry() {
+        return;
+    }
+    elevation::set_process_identity(std::env::args().any(|a| a == "--preview"));
+    if diagnostics::requested() {
+        return;
+    }
+    if platform::watchdog_if_requested() {
+        return;
+    }
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .args(["--background"])
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            set_user_location,
+            locate_user,
+            preview_sound,
+            connect_server,
+            disconnect,
+            import_subscription,
+            refresh_subscription,
+            forget_subscription,
+            save_preferences,
+            measure_servers,
+            update_routing,
+            clear_logs,
+            environment,
+            restart_as_admin,
+            window_control,
+            list_applications,
+            pick_applications,
+            updates::core_versions,
+            updates::check_core_updates,
+            updates::install_core_update,
+            updates::restore_bundled_core,
+            updates::update_channel,
+            updates::set_update_channel,
+            updates::check_app_update,
+            updates::install_app_update
+        ])
+        .setup(|app| {
+            let dir = app.path().app_local_data_dir()?;
+            let engine =
+                Engine::new(app.handle().clone(), dir.clone()).map_err(std::io::Error::other)?;
+            let data = dir.join("geodata");
+            std::fs::create_dir_all(&data)?;
+            let source = if cfg!(debug_assertions) {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries/geodata")
+            } else {
+                app.path().resource_dir()?.join("geodata")
+            };
+            for name in [
+                "geoip-ru.srs",
+                "geosite-category-ru.srs",
+                "geosite-category-ads-all.srs",
+            ] {
+                std::fs::copy(source.join(name), data.join(name))?;
+            }
+            let shared = Arc::new(Mutex::new(engine));
+            let close = shared
+                .try_lock()
+                .map(|e| e.prefs.close_to_tray)
+                .unwrap_or(true);
+            app.manage(AppState {
+                engine: shared.clone(),
+                operation: Mutex::new(()),
+                latency_lock: Mutex::new(()),
+                update_lock: Mutex::new(()),
+                quitting: AtomicBool::new(false),
+                close_to_tray: AtomicBool::new(close),
+            });
+            tray::setup(app.handle())?;
+            autopilot::spawn(app.handle().clone());
+            updates::spawn(app.handle().clone());
+            #[cfg(windows)]
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_icon(tauri::image::Image::from_bytes(include_bytes!(
+                    "../icons/128x128.png"
+                ))?);
+                if let Ok(h) = w.hwnd() {
+                    platform::style_window(h.0 as isize);
+                }
+            }
+            if std::env::args().any(|s| s == "--background") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+            let tick = shared.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut timer = tokio::time::interval(Duration::from_secs(1));
+                timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    timer.tick().await;
+                    tick.lock().await.tick(tick.clone()).await;
+                }
+            });
+            let refresh = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                    let s = refresh.state::<AppState>();
+                    let has_subscription = s.engine.lock().await.secret.subscription.is_some();
+                    if has_subscription {
+                        if let Err(err) = refresh_subscription(s).await {
+                            let s = refresh.state::<AppState>();
+                            let mut e = s.engine.lock().await;
+                            e.log("warn", &err);
+                            e.emit();
+                        }
+                    }
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "tray-panel" {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    tauri::WindowEvent::Focused(false) => {
+                        let _ = window.hide();
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let state = window.state::<AppState>();
+                if state.close_to_tray.load(Ordering::Relaxed) {
+                    let _ = window.hide();
+                } else {
+                    exit_clean(window.app_handle().clone());
+                }
+            }
+        });
+    let mut context = tauri::generate_context!();
+    if std::env::args().any(|a| a == "--preview") {
+        context.config_mut().identifier = "com.aqquma.vpn.preview".into();
+    }
+    builder
+        .build(context)
+        .expect("Не удалось запустить AQQUMA VPN")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                let s = app.state::<AppState>();
+                if !s.quitting.load(Ordering::Relaxed) {
+                    api.prevent_exit();
+                    exit_clean(app.clone());
+                }
+            }
+        });
+}
