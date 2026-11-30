@@ -10,8 +10,8 @@ Tauri updater проверяет Minisign-подпись с публичным �
 
 1. Создать репозиторий и выполнить `node scripts/update-channel.mjs OWNER/REPO`.
 2. Сохранить закрытый ключ как GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY`; пароль при наличии — `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Ключ никогда не коммитить. Публичный ключ уже включён в конфигурацию этой сборки.
-3. Поднять версии в package.json, Cargo.toml и tauri.conf.json, обновить lock-файлы и RELEASE-NOTES.md.
-4. Push тега `v0.6.0` запускает .github/workflows/release.yml. Имя тега обязано соответствовать версии приложения.
+3. Поднять версии в package.json, Cargo.toml и tauri.conf.json, обновить lock-файлы и RELEASE-NOTES.md. Обновить отображаемые строки версии в App.tsx, UpdateSettings.tsx и environment в main.rs.
+4. Push тега `v0.6.0` запускает .github/workflows/release.yml. Имя тега обязано соответствовать версии приложения. Ручной workflow_dispatch также собирает и публикует релиз; уже опубликованный релиз не перезаписывается.
 
 При ручной сборке задать TAURI_SIGNING_PRIVATE_KEY (содержимое или путь), запустить npm run desktop:build; затем `node scripts/release-manifest.mjs OWNER/REPO`. В release/ появятся EXE, .sig, SHA256SUMS.txt и latest.json. Их опубликовать вместе в релизе vVERSION. Подпись содержит версию и не позволяет выдавать старый подписанный установщик за новый.
 
