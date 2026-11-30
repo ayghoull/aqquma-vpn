@@ -29,14 +29,20 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run desktop:build
+      - name: Package portable build
+        run: ./scripts/package-portable.ps1
       - name: Prepare release manifest
         run: node scripts/release-manifest.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: AQQUMA-Windows-signed
-          path: release/*
+          path: |
+            release/*.exe
+            release/*.sig
+            release/*.zip
+            release/*.json
+            release/*.txt
       - name: Publish tagged release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME release/* --verify-tag --title "AQQUMA VPN $env:GITHUB_REF_NAME" --notes-file docs/RELEASE-NOTES.md
+        run: node scripts/publish-release.mjs

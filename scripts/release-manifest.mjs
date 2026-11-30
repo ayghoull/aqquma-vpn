@@ -32,6 +32,16 @@ await fs.writeFile(
   path.join(out, "SHA256SUMS.txt"),
   `${createHash("sha256").update(bytes).digest("hex")}  ${name}\n`,
 );
+const portableName = `AQQUMA-VPN-${version}-Portable.zip`;
+try {
+  const portable = await fs.readFile(path.join(out, portableName));
+  await fs.appendFile(
+    path.join(out, "SHA256SUMS.txt"),
+    `${createHash("sha256").update(portable).digest("hex")}  ${portableName}\n`,
+  );
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
 await fs.writeFile(
   path.join(out, "latest.json"),
   JSON.stringify(
