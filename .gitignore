@@ -19,3 +19,5 @@ docs/real-*-check.json
 docs/native-check.json
 docs/ui-check.json
 docs/feature-check.json
+
+.worktrees/
