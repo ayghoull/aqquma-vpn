@@ -171,7 +171,7 @@ const request = async () => {
     );
   const logs = clientLogs.slice(clientStart);
   const incoming = logs.match(
-    /\[(\d+)[^\]]*\].*inbound\/tun\[tun-in\]: inbound connection to 198\.51\.100\.42:443/,
+    /\[(\d+)\s[^\]]+\]\s+inbound\/tun\[tun-in\]: inbound connection to 198\.51\.100\.42:443/,
   );
   if (
     !incoming ||
