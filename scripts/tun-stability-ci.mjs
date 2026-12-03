@@ -14,6 +14,7 @@ const fs = await import("node:fs/promises"),
   path = await import("node:path"),
   net = await import("node:net"),
   https = await import("node:https");
+const { correlatedTunRelay } = await import("./tun-evidence.mjs");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ps = (script) =>
   execFileSync(
@@ -170,25 +171,7 @@ const request = async () => {
         clientLogs.slice(-2200),
     );
   const logs = clientLogs.slice(clientStart);
-  const incoming = logs.match(
-    /\[(\d+)\s[^\]]+\]\s+inbound\/tun\[tun-in\]: inbound connection to 198\.51\.100\.42:443/,
-  );
-  if (
-    !incoming ||
-    !logs
-      .split("\n")
-      .some(
-        (line) =>
-          line.includes("[" + incoming[1] + " ") &&
-          line.includes("outbound/trojan[") &&
-          line.includes("198.51.100.42:443"),
-      ) ||
-    !relayLogs
-      .slice(relayStart)
-      .includes(
-        "inbound/trojan[ci-relay]: inbound connection to 198.51.100.42:443",
-      )
-  )
+  if (!correlatedTunRelay(logs, relayLogs.slice(relayStart)))
     throw Error(
       "Missing correlated tun-in -> Trojan -> relay evidence: " +
         logs +
