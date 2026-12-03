@@ -4,7 +4,8 @@ $root=(Get-Location).Path
 $stage=Join-Path $root 'release\portable-stage'
 $app=Join-Path $stage 'AQQUMA VPN'
 New-Item -ItemType Directory -Force -Path $app | Out-Null
-Copy-Item -LiteralPath 'src-tauri\target\release\aqquma-vpn.exe' -Destination (Join-Path $app 'AQQUMA VPN.exe') -Force
+$buildTarget=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{Join-Path $root 'src-tauri\target'}
+Copy-Item -LiteralPath (Join-Path $buildTarget 'release\aqquma-vpn.exe') -Destination (Join-Path $app 'AQQUMA VPN.exe') -Force
 Copy-Item -LiteralPath 'src-tauri\binaries\sing-box-x86_64-pc-windows-msvc.exe' -Destination (Join-Path $app 'sing-box.exe') -Force
 Copy-Item -LiteralPath 'src-tauri\binaries\xray-x86_64-pc-windows-msvc.exe' -Destination (Join-Path $app 'xray.exe') -Force
 Copy-Item -LiteralPath 'src-tauri\binaries\geodata' -Destination $app -Recurse -Force
