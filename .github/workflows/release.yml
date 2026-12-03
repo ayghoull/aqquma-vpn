@@ -31,6 +31,11 @@ jobs:
         run: npm run desktop:build
       - name: Package portable build
         run: ./scripts/package-portable.ps1
+      - name: Verify exact installer signature and signed version
+        run: |
+          $releaseVersion=(Get-Content package.json -Raw | ConvertFrom-Json).version
+          $env:AQQUMA_VERIFY_INSTALLER=(Resolve-Path "src-tauri/target/release/bundle/nsis/AQQUMA VPN_${releaseVersion}_x64-setup.exe").Path
+          cargo test --locked --manifest-path src-tauri/Cargo.toml signed_updates_reject_modified_bytes_and_version_comments -- --nocapture
       - name: Prepare release manifest
         run: node scripts/release-manifest.mjs
       - uses: actions/upload-artifact@v4
