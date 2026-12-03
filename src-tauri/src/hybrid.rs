@@ -161,6 +161,8 @@ impl Session {
         servers: &mut [Server],
         only: Option<&str>,
     ) -> Result<Option<Self>, String> {
+        // Native sing-box profiles also pass here, even when Xray isn't needed.
+        crate::subscription::pin_endpoints(servers, only).await?;
         let Some((config, ports)) = config(servers, only)? else {
             return Ok(None);
         };

@@ -2,14 +2,158 @@
 //! A provider configuration is never used as a process configuration.
 use super::{make_server, validate_host, Server};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use futures_util::{stream, StreamExt};
 use serde_json::{json, Value};
-use std::collections::HashSet;
-use std::net::IpAddr;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 
 const INVALID: &str = "Некорректный или неподдерживаемый JSON-профиль";
 const MAX_MEMBERS: usize = 32;
+const MAX_ANSWERS: usize = 64;
 const AUTO_KEY: &str = "aqquma:provider:leastLoad";
 type Checked<T> = Result<T, &'static str>;
+
+pub(crate) fn public_endpoints(addrs: &[SocketAddr]) -> bool {
+    if addrs.is_empty() || addrs.len() > MAX_ANSWERS {
+        return false;
+    }
+    addrs.iter().all(|addr| match addr.ip().to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_documentation()
+                && a != 0
+                && a < 224
+                && !matches!(
+                    (a, b, c),
+                    (100, 64..=127, _) | (198, 18..=19, _) | (192, 0, 0) | (192, 88, 99)
+                )
+        }
+        IpAddr::V6(ip) => {
+            let [a, b, ..] = ip.segments();
+            // Global unicast only. Exclude special-purpose, documentation and
+            // transition ranges that can embed non-public IPv4 destinations.
+            (0x2000..=0x3fff).contains(&a)
+                && !matches!(
+                    (a, b),
+                    (0x2001, 0..=0x1ff | 0xdb8) | (0x2002, _) | (0x3fff, 0..=0xfff)
+                )
+        }
+    })
+}
+
+pub(crate) async fn pin_endpoints(
+    servers: &mut [Server],
+    only: Option<&str>,
+) -> Result<(), String> {
+    pin_with(servers, only, |host: String| async move {
+        tokio::net::lookup_host((host.as_str(), 443))
+            .await
+            .map(|addresses| addresses.take(MAX_ANSWERS + 1).collect())
+            .unwrap_or_default()
+    })
+    .await
+}
+
+// Resolve each name once, inspect the whole answer, and pass only numeric
+// destinations to the engines. TLS names and XHTTP Host remain independent.
+pub(super) async fn pin_with<F, Fut>(
+    servers: &mut [Server],
+    only: Option<&str>,
+    resolve: F,
+) -> Result<(), String>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Vec<SocketAddr>>,
+{
+    const NO_ADDRESS: &str = "Не удалось получить публичный адрес VPN-сервера";
+    let mut selected: Vec<_> = servers
+        .iter_mut()
+        .filter(|s| (s.provider_json || s.is_auto) && only.is_none_or(|id| s.id == id))
+        .collect();
+    let mut hosts = HashSet::new();
+    for server in &mut selected {
+        if server.is_auto {
+            for member in server.xray_group["members"].as_array().ok_or(INVALID)? {
+                hosts.insert(string(&member["server"], 253)?.to_owned());
+            }
+        } else {
+            hosts.insert(string(peer_address(server)?, 253)?.to_owned());
+        }
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut lookups = stream::iter(hosts)
+        .map(|host| {
+            let lookup = resolve(host.clone());
+            async move {
+                let addresses = tokio::time::timeout_at(deadline, lookup)
+                    .await
+                    .unwrap_or_default();
+                if !public_endpoints(&addresses) {
+                    return None;
+                }
+                let addr = addresses
+                    .iter()
+                    .find(|a| a.is_ipv4())
+                    .unwrap_or(&addresses[0]);
+                Some((host, addr.ip().to_canonical()))
+            }
+        })
+        .buffer_unordered(8);
+    let mut pinned = HashMap::new();
+    while let Some(result) = lookups.next().await {
+        if let Some((host, ip)) = result {
+            pinned.insert(host, ip);
+        }
+    }
+    for server in selected {
+        if server.is_auto {
+            let group = &mut server.xray_group;
+            let fallback = group["fallback"].as_u64().unwrap_or(0) as usize;
+            let mut available = Vec::new();
+            let mut new_fallback = 0;
+            for (index, member) in group["members"]
+                .as_array()
+                .ok_or(INVALID)?
+                .iter()
+                .enumerate()
+            {
+                if let Some(ip) = pinned.get(string(&member["server"], 253)?) {
+                    if index == fallback {
+                        new_fallback = available.len();
+                    }
+                    let mut node = member.clone();
+                    node["server"] = json!(ip);
+                    available.push(node);
+                }
+            }
+            if available.is_empty() {
+                return Err(NO_ADDRESS.into());
+            }
+            let expected = group["strategy"]["expected"].as_u64().unwrap_or(1);
+            group["strategy"]["expected"] = json!(expected.min(available.len() as u64));
+            group["members"] = Value::Array(available);
+            group["fallback"] = json!(new_fallback);
+        } else {
+            let address = peer_address(server)?;
+            *address = json!(pinned.get(string(address, 253)?).ok_or(NO_ADDRESS)?);
+        }
+    }
+    Ok(())
+}
+
+fn peer_address(server: &mut Server) -> Checked<&mut Value> {
+    if server.xray.is_object() {
+        server.xray.pointer_mut("/settings/vnext/0/address")
+    } else {
+        server.outbound.get_mut("server")
+    }
+    .ok_or(INVALID)
+}
 
 pub(super) fn profiles(body: &str) -> Result<(Vec<Server>, Vec<String>), String> {
     let value: Value = serde_json::from_str(body).map_err(|_| INVALID)?;
@@ -26,7 +170,10 @@ pub(super) fn profiles(body: &str) -> Result<(Vec<Server>, Vec<String>), String>
     for (index, profile) in profiles.iter().enumerate() {
         let mut skipped = 0;
         match profile_server(profile, &mut skipped) {
-            Ok(server) if seen.insert(server.id.clone()) => servers.push(server),
+            Ok(mut server) if seen.insert(server.id.clone()) => {
+                server.provider_json = true;
+                servers.push(server);
+            }
             Ok(_) => (),
             Err(_) => warnings.push(format!("Профиль {}: {}", index + 1, INVALID)),
         }

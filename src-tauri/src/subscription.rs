@@ -8,6 +8,7 @@ use base64::{
 };
 use futures_util::StreamExt;
 use percent_encoding::percent_decode_str;
+pub(crate) use provider::{pin_endpoints, public_endpoints};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, time::Duration};
@@ -724,6 +725,7 @@ fn make_server(raw: &str, name: &str, mut outbound: Value) -> Server {
         ping_updated_at: None,
         load: None,
         is_auto: false,
+        provider_json: false,
         xray_group: Value::Null,
         outbound,
         xray,
@@ -936,6 +938,88 @@ mod provider_tests {
         );
     }
 
+    #[tokio::test]
+    async fn provider_pins_peers_and_excludes_mixed_dns_answers_from_auto() {
+        let mut xhttp = node("node-three", "xhttp.example.com");
+        xhttp["streamSettings"]["network"] = json!("xhttp");
+        xhttp["streamSettings"]["xhttpSettings"] =
+            json!({"path":"/vpn","host":"front.example.com","mode":"auto"});
+        let mut group = auto(vec![
+            node("node-mixed", "mixed.example.com"),
+            hy2(),
+            xhttp.clone(),
+        ]);
+        group["routing"]["balancers"][0]["fallbackTag"] = json!("node-three");
+        let sub=import(&json!([group,{"remarks":"Finland","outbounds":[hy2()]},{"remarks":"Germany","outbounds":[xhttp]}])).unwrap();
+        let mut runtime = sub.servers.clone();
+        let count = std::cell::Cell::new(0);
+        provider::pin_with(&mut runtime, None, |host| {
+            count.set(count.get() + 1);
+            let ips = match host.as_str() {
+                "mixed.example.com" => vec!["1.1.1.1:443", "[::ffff:192.168.1.1]:443"],
+                "hy.example.com" => vec!["8.8.8.8:443"],
+                "xhttp.example.com" => vec!["[2606:4700::1111]:443"],
+                _ => panic!("Unexpected host"),
+            };
+            std::future::ready(ips.into_iter().map(|ip| ip.parse().unwrap()).collect())
+        })
+        .await
+        .unwrap();
+        assert_eq!(count.get(), 3);
+        assert_eq!(sub.servers[1].outbound["server"], "hy.example.com");
+        assert_eq!(runtime[1].outbound["server"], "8.8.8.8");
+        assert_eq!(runtime[1].outbound["tls"]["server_name"], "example.com");
+        let (config, _) = crate::hybrid::config(&mut runtime, None).unwrap().unwrap();
+        let out = config["outbounds"].as_array().unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0]["settings"]["address"], "8.8.8.8");
+        assert_eq!(
+            config["routing"]["balancers"][0]["fallbackTag"],
+            out[1]["tag"]
+        );
+        for o in &out[1..] {
+            assert_eq!(o["settings"]["vnext"][0]["address"], "2606:4700::1111");
+            assert_eq!(
+                o["streamSettings"]["tlsSettings"]["serverName"],
+                "example.com"
+            );
+            assert_eq!(
+                o["streamSettings"]["xhttpSettings"]["host"],
+                "front.example.com"
+            );
+        }
+        let mut all_bad = sub.servers.clone();
+        assert!(
+            provider::pin_with(&mut all_bad, Some(&sub.servers[0].id), |_| {
+                std::future::ready(vec!["10.0.0.2:443".parse().unwrap()])
+            })
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_session_and_ping_reject_local_endpoint_before_dialing() {
+        let mut servers =
+            import(&json!({"remarks":"Finland","outbounds":[node("n","public.example.com")]}))
+                .unwrap()
+                .servers;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Local hosts-file alias models a private answer after successful import.
+        servers[0].outbound["server"] = json!("localhost");
+        servers[0].outbound["server_port"] = json!(listener.local_addr().unwrap().port());
+        let ping = crate::tcp_ping::measure(&servers[0]).await;
+        let session =
+            crate::hybrid::Session::start(std::path::Path::new("."), &mut servers, None).await;
+        assert!(session.is_err());
+        assert_eq!(ping.ping, None);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
     #[test]
     fn provider_group_and_nodes_roundtrip_without_disclosing_credentials() {
         let v = node("node-one", "vpn.example.com");
@@ -982,6 +1066,7 @@ mod provider_tests {
             .subscription
             .unwrap()
             .servers;
+        assert!(restored.iter().all(|s| s.provider_json));
         let (config, ports) = crate::hybrid::config(&mut restored, None).unwrap().unwrap();
         assert_eq!(ports.len(), 1);
         assert_eq!(config["outbounds"].as_array().unwrap().len(), 2);

@@ -25,6 +25,8 @@ pub struct Server {
     #[serde(default)]
     pub is_auto: bool,
     #[serde(skip_serializing, default)]
+    pub provider_json: bool,
+    #[serde(skip_serializing, default)]
     pub xray_group: Value,
     #[serde(skip_serializing, default)]
     pub outbound: Value,
