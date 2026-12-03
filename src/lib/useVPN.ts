@@ -7,7 +7,9 @@ export function useVPN() {
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(
     null,
   );
-  const operation = useRef(false);
+  const operation = useRef(0);
+  const cancelling = useRef(false);
+  const commandEpoch = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notify = useCallback((text: string, error = true) => {
     setNotice({ text, error });
@@ -18,13 +20,21 @@ export function useVPN() {
     let disposed = false;
     let off: (() => void) | undefined;
     if (native) {
+      const initialEpoch = commandEpoch.current;
+      let receivedState = false;
       call("get_state")
         .then((s) => {
-          if (!disposed) setState(s);
+          if (
+            !disposed &&
+            !receivedState &&
+            initialEpoch === commandEpoch.current
+          )
+            setState(s);
         })
         .catch((e) => notify(String(e)));
       subscribe(
         (s) => {
+          receivedState = true;
           if (!disposed) setState(s);
         },
         (metrics) => {
@@ -58,21 +68,27 @@ export function useVPN() {
       args?: Record<string, unknown>,
       success?: string,
     ): Promise<T | undefined> => {
-      if (operation.current) return;
-      operation.current = true;
+      const cancel = command === "disconnect";
+      if ((operation.current && !cancel) || (cancel && cancelling.current))
+        return;
+      if (cancel) cancelling.current = true;
+      const epoch = ++commandEpoch.current;
+      operation.current++;
       setBusy(true);
       try {
         const value = await call<T>(command, args);
+        if (epoch !== commandEpoch.current) return undefined;
         if (value && typeof value === "object" && "preferences" in value)
           setState(value as unknown as Snapshot);
         if (success) notify(success, false);
         return value;
       } catch (e) {
-        notify(String(e));
+        if (epoch === commandEpoch.current) notify(String(e));
         return undefined;
       } finally {
-        operation.current = false;
-        setBusy(false);
+        operation.current--;
+        if (cancel) cancelling.current = false;
+        setBusy(operation.current > 0);
       }
     },
     [notify],

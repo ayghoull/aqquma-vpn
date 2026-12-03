@@ -9,16 +9,35 @@ import type {
 } from "geojson";
 import land from "../lib/land-points.json";
 import countryData from "../lib/countries.json";
-import type { Server, UserLocation } from "../lib/types";
+import {
+  fitRoute,
+  hasRouteLocation,
+  MARKER_RADIUS,
+  MIN_ROUTE_ANGLE,
+  MOSCOW,
+  point,
+  RaisedRoute,
+  ROUTE_SEGMENTS,
+} from "../lib/route-geometry";
+import type { Server } from "../lib/types";
 import { Flag } from "./Controls";
 interface Props {
-  userLocation: UserLocation | null;
   servers: Server[];
   selected: string | null;
   phase: "idle" | "connecting" | "connected";
+  sessionKey?: string | number;
   accent: string;
   reduced: boolean;
 }
+const ROUTE_DURATION_MS = 2400;
+const TUBE_SIDES = 6;
+const TOUR_AXIS = new T.Vector3(0, 1, 0);
+const MOSCOW_DIRECTION = point(MOSCOW.lat, MOSCOW.lng);
+const MOSCOW_POSITION = MOSCOW_DIRECTION.clone().multiplyScalar(MARKER_RADIUS);
+const IDLE_ROTATION = new T.Quaternion().setFromUnitVectors(
+  point(38, 22),
+  new T.Vector3(0, 0, 1),
+);
 const countries = (countryData as FeatureCollection<Polygon | MultiPolygon>)
   .features;
 const names: Record<string, string> = {
@@ -51,12 +70,6 @@ const names: Record<string, string> = {
   Austria: "Австрия",
   Denmark: "Дания",
 };
-const point = (lat: number, lng: number, r = 1) =>
-  new T.Vector3(
-    r * Math.cos((lat * Math.PI) / 180) * Math.sin((lng * Math.PI) / 180),
-    r * Math.sin((lat * Math.PI) / 180),
-    r * Math.cos((lat * Math.PI) / 180) * Math.cos((lng * Math.PI) / 180),
-  );
 function boundary(c: Feature<Polygon | MultiPolygon>) {
   const vertices: T.Vector3[] = [];
   const rings =
@@ -88,14 +101,13 @@ export default function Globe(props: Props) {
   const host = useRef<HTMLDivElement>(null),
     label = useRef<HTMLDivElement>(null),
     hoverLabel = useRef<HTMLDivElement>(null),
-    userLabel = useRef<HTMLDivElement>(null),
+    originLabel = useRef<HTMLDivElement>(null),
     live = useRef(props);
   live.current = props;
   const [failed, setFailed] = useState(false),
-    selected = props.servers.find((s) => s.id === props.selected);
-  const geometryKey = props.servers
-    .map((s) => `${s.id}:${s.lat}:${s.lng}`)
-    .join("|");
+    selected = props.servers.find(
+      (s) => s.id === props.selected && hasRouteLocation(s),
+    );
   useEffect(() => {
     const element = host.current;
     if (!element) return;
@@ -119,7 +131,7 @@ export default function Globe(props: Props) {
       globe = new T.Group();
     scene.add(globe);
     camera.position.z = 3.15;
-    globe.quaternion.setFromUnitVectors(point(38, 22), new T.Vector3(0, 0, 1));
+    globe.quaternion.copy(IDLE_ROTATION);
     const resources: Array<{ dispose: () => void }> = [];
     const own = <R extends { dispose: () => void }>(r: R) => {
       resources.push(r);
@@ -192,14 +204,14 @@ export default function Globe(props: Props) {
     );
     const selectedMaterial = own(
         new T.LineBasicMaterial({
-          color: props.accent,
+          color: live.current.accent,
           transparent: true,
           opacity: 0.7,
         }),
       ),
       hoverMaterial = own(
         new T.LineBasicMaterial({
-          color: props.accent,
+          color: live.current.accent,
           transparent: true,
           opacity: 1,
         }),
@@ -213,7 +225,7 @@ export default function Globe(props: Props) {
     globe.add(activeBoundary, hoverBoundary);
     const fillMaterial = own(
         new T.PointsMaterial({
-          color: props.accent,
+          color: live.current.accent,
           size: 0.012,
           map: texture,
           transparent: true,
@@ -221,40 +233,30 @@ export default function Globe(props: Props) {
           depthWrite: false,
         }),
       ),
-      fillGeometry = own(new T.BufferGeometry());
-    globe.add(new T.Points(fillGeometry, fillMaterial));
-    const locations = [
-      ...new Map(
-        props.servers
-          .filter((s) => s.country !== "??")
-          .map((s) => [`${s.lat}:${s.lng}`, s]),
-      ).values(),
-    ];
-    globe.add(
-      new T.Points(
-        own(
-          new T.BufferGeometry().setFromPoints(
-            locations.map((s) => point(s.lat, s.lng, 1.012)),
-          ),
-        ),
-        own(
-          new T.PointsMaterial({
-            color: 0xd4e7e5,
-            size: 0.025,
-            map: texture,
-            transparent: true,
-            opacity: 0.8,
-            depthWrite: false,
-          }),
-        ),
+      fillPoints = new T.Points(new T.BufferGeometry(), fillMaterial);
+    fillPoints.visible = false;
+    globe.add(fillPoints);
+    const serverPoints = new T.Points(
+      new T.BufferGeometry(),
+      own(
+        new T.PointsMaterial({
+          color: 0xd4e7e5,
+          size: 0.025,
+          map: texture,
+          transparent: true,
+          opacity: 0.8,
+          depthWrite: false,
+        }),
       ),
     );
-    const markerMat = own(new T.MeshBasicMaterial({ color: props.accent })),
+    globe.add(serverPoints);
+    const accent = live.current.accent;
+    const markerMat = own(new T.MeshBasicMaterial({ color: accent })),
       marker = new T.Mesh(own(new T.SphereGeometry(0.007, 16, 12)), markerMat);
     globe.add(marker);
     const haloMat = own(
         new T.MeshBasicMaterial({
-          color: props.accent,
+          color: accent,
           transparent: true,
           opacity: 0.5,
           side: T.DoubleSide,
@@ -263,35 +265,46 @@ export default function Globe(props: Props) {
       ),
       halo = new T.Mesh(own(new T.RingGeometry(0.025, 0.029, 48)), haloMat);
     globe.add(halo);
-    const userMat = own(new T.MeshBasicMaterial({ color: 0xe4f7f2 }));
-    const userMarker = new T.Mesh(
-      own(new T.SphereGeometry(0.006, 16, 12)),
-      userMat,
+    const originMarker = new T.Mesh(
+      own(new T.SphereGeometry(0.0105, 16, 12)),
+      own(new T.MeshBasicMaterial({ color: 0xe4f7f2 })),
     );
-    globe.add(userMarker);
-    userMarker.visible = false;
-    const arcGeometry = own(new T.BufferGeometry()),
-      arcMat = own(
-        new T.LineBasicMaterial({
-          color: props.accent,
-          transparent: true,
-          opacity: 0,
-          depthWrite: false,
-        }),
-      );
-    const arc = new T.Line(arcGeometry, arcMat);
-    globe.add(arc);
-    let arcKey = "",
-      arcStarted = 0,
-      arcPoints: T.Vector3[] = [],
-      userPosition = point(0, 0);
+    originMarker.position.copy(MOSCOW_POSITION);
+    globe.add(originMarker);
+    const emptyArc = own(new T.BufferGeometry());
+    const coreMaterial = own(
+      new T.MeshBasicMaterial({ color: accent, transparent: true }),
+    );
+    const glowMaterial = own(
+      new T.MeshBasicMaterial({
+        color: accent,
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+      }),
+    );
+    const tracerMaterial = own(new T.MeshBasicMaterial({ color: accent }));
+    const core = new T.Mesh(emptyArc, coreMaterial);
+    const glow = new T.Mesh(emptyArc, glowMaterial);
+    const tracer = new T.Mesh(
+      own(new T.SphereGeometry(0.0065, 12, 8)),
+      tracerMaterial,
+    );
+    core.visible = glow.visible = tracer.visible = false;
+    globe.add(core, glow, tracer);
+    const releaseArc = () => {
+      if (core.geometry === emptyArc) return;
+      core.geometry.dispose();
+      glow.geometry.dispose();
+      core.geometry = glow.geometry = emptyArc;
+    };
     const atmosphereMat = own(
       new T.ShaderMaterial({
         transparent: true,
         side: T.BackSide,
         depthWrite: false,
         blending: T.AdditiveBlending,
-        uniforms: { tint: { value: new T.Color(props.accent) } },
+        uniforms: { tint: { value: new T.Color(accent) } },
         vertexShader:
           "varying vec3 n;varying vec3 p;void main(){n=normalize(normalMatrix*normal);vec4 v=modelViewMatrix*vec4(position,1.);p=normalize(-v.xyz);gl_Position=projectionMatrix*v;}",
         fragmentShader:
@@ -306,15 +319,70 @@ export default function Globe(props: Props) {
       frame = 0,
       previous = 0,
       lastColor = "",
-      lastFocus = "",
-      known = false,
+      endpointKey = "",
+      locationsKey = "",
       hoverIndex = -1,
       lastHoverCheck = 0;
-    let location = point(0, 0),
-      target = new T.Quaternion(),
-      startRotation = globe.quaternion.clone(),
+    let lastServers: Server[] | undefined,
+      lastPhase: Props["phase"] = "idle",
+      lastSession: Props["sessionKey"],
+      lastFocusing = false,
+      lastAspect = 0,
+      route: RaisedRoute | null = null,
+      fit: ReturnType<typeof fitRoute> | null = null,
+      transitionStart = 0,
+      focusProgress = 1,
+      arcProgress = 0,
       startDistance = camera.position.z,
-      transitionStart = 0;
+      idleTime = 0,
+      fadeStart = 0,
+      lastDrawnSegments = 0;
+    const startRotation = globe.quaternion.clone();
+    const idleRotation = new T.Quaternion();
+    const projectedOrigin = new T.Vector2();
+    const projectedDestination = new T.Vector2();
+    const world = new T.Vector3();
+    const projection = new T.Vector3();
+    const projectPin = (local: T.Vector3, screen: T.Vector2) => {
+      world.copy(local).applyMatrix4(globe.matrixWorld);
+      // A raised marker can remain visible above the limb. Test the sightline
+      // against the globe itself instead of the marker's tangent hemisphere.
+      const dz = world.z - camera.position.z;
+      const rayLengthSq = world.x ** 2 + world.y ** 2 + dz ** 2;
+      const closest = T.MathUtils.clamp(
+        (-camera.position.z * dz) / rayLengthSq,
+        0,
+        1,
+      );
+      if (
+        (world.x * closest) ** 2 +
+          (world.y * closest) ** 2 +
+          (camera.position.z + dz * closest) ** 2 <
+        1 - 1e-5
+      )
+        return false;
+      projection.copy(world).project(camera);
+      if (Math.abs(projection.x) >= 0.95 || Math.abs(projection.y) >= 0.92) {
+        return false;
+      }
+      screen.set(
+        (projection.x * 0.5 + 0.5) * width,
+        (0.5 - projection.y * 0.5) * height,
+      );
+      return true;
+    };
+    const placePin = (
+      pin: HTMLDivElement | null,
+      screen: T.Vector2,
+      visible: boolean,
+      below: boolean,
+    ) => {
+      if (!pin) return;
+      pin.style.opacity = visible ? "1" : "0";
+      if (visible) {
+        pin.style.transform = `translate(${screen.x}px,${screen.y + (below ? 12 : -16)}px) translate(-50%,${below ? "0" : "-100%"})`;
+      }
+    };
     let pointer: T.Vector2 | null = null,
       active = document.visibilityState === "visible";
     const ray = new T.Raycaster();
@@ -363,143 +431,187 @@ export default function Globe(props: Props) {
           selectedMaterial,
           hoverMaterial,
           fillMaterial,
-          arcMat,
+          coreMaterial,
+          glowMaterial,
+          tracerMaterial,
         ].forEach((m) => m.color.set(p.accent));
         atmosphereMat.uniforms.tint.value.set(p.accent);
         lastColor = p.accent;
         element.dataset.borderColor = p.accent;
       }
-      const server = p.servers.find((s) => s.id === p.selected),
-        focusing = p.phase !== "idle" && !!server && server.country !== "??",
-        focusKey = `${server?.id ?? ""}:${focusing}`;
-      if (lastFocus !== focusKey) {
-        lastFocus = focusKey;
-        known = !!server && server.country !== "??";
-        startRotation = globe.quaternion.clone();
+      if (lastServers !== p.servers) {
+        lastServers = p.servers;
+        const locations = new Map(
+          p.servers
+            .filter(hasRouteLocation)
+            .map((s) => [`${s.lat}:${s.lng}`, s]),
+        );
+        const nextKey = [...locations.keys()].sort().join("|");
+        if (locationsKey !== nextKey) {
+          locationsKey = nextKey;
+          serverPoints.geometry.dispose();
+          serverPoints.geometry = new T.BufferGeometry().setFromPoints(
+            [...locations.values()].map((s) => point(s.lat, s.lng, 1.012)),
+          );
+        }
+      }
+
+      const reducedMotion = p.reduced || systemReduced.matches;
+      const server = p.servers.find(
+        (s) => s.id === p.selected && hasRouteLocation(s),
+      );
+      const focusing = p.phase !== "idle" && !!server;
+      const nextEndpointKey = server
+        ? JSON.stringify([server.id, server.lat, server.lng])
+        : "";
+      const endpointChanged = endpointKey !== nextEndpointKey;
+      if (endpointChanged) {
+        endpointKey = nextEndpointKey;
+        releaseArc();
+        route = server
+          ? new RaisedRoute(MOSCOW_DIRECTION, point(server.lat, server.lng))
+          : null;
+        if (route) {
+          marker.position.copy(route.to).multiplyScalar(MARKER_RADIUS);
+          halo.position.copy(marker.position);
+          halo.lookAt(route.to.clone().multiplyScalar(2));
+        }
+      }
+      const viewChanged =
+        lastFocusing !== focusing || (focusing && endpointChanged);
+      const newAttempt = p.phase === "connecting" && lastPhase !== "connecting";
+      const newSession = p.sessionKey !== lastSession;
+      if (viewChanged || (focusing && (newAttempt || newSession))) {
+        startRotation.copy(globe.quaternion);
         startDistance = camera.position.z;
         transitionStart = time;
-        activeBoundary.visible = false;
-        fillGeometry.setFromPoints([]);
-        if (known && server) {
-          location = point(server.lat, server.lng, 1.016);
-          target.setFromUnitVectors(
-            point(server.lat, server.lng),
-            new T.Vector3(0, 0.09, 1).normalize(),
+        focusProgress = arcProgress = 0;
+        if (!focusing) fadeStart = time;
+      }
+      if (viewChanged) {
+        const index = focusing
+          ? countries.findIndex((country) =>
+              geoContains(country, [server.lng, server.lat]),
+            )
+          : -1;
+        activeBoundary.visible = fillPoints.visible = index >= 0;
+        if (index >= 0) {
+          activeBoundary.geometry = countryGeometries[index];
+          fillPoints.geometry.dispose();
+          fillPoints.geometry = new T.BufferGeometry().setFromPoints(
+            land
+              .filter(([lat, lng]) => geoContains(countries[index], [lng, lat]))
+              .map(([lat, lng]) => point(lat, lng, 1.009)),
           );
-          marker.position.copy(location);
-          halo.position.copy(location);
-          halo.lookAt(location.clone().multiplyScalar(2));
-          const index = countries.findIndex((c) =>
-            geoContains(c, [server.lng, server.lat]),
-          );
-          activeBoundary.visible = focusing && index >= 0;
-          if (index >= 0) {
-            activeBoundary.geometry = countryGeometries[index];
-            fillGeometry.setFromPoints(
-              focusing
-                ? land
-                    .filter(([lat, lng]) =>
-                      geoContains(countries[index], [lng, lat]),
-                    )
-                    .map(([lat, lng]) => point(lat, lng, 1.009))
-                : [],
-            );
-          }
         }
       }
-      const progress = Math.min(
-        1,
-        (time - transitionStart) / (p.reduced ? 1200 : 2400),
-      );
-      const user = p.userLocation;
-      const nextArcKey = `${server?.id ?? ""}:${focusing}:${user?.lat ?? ""}:${user?.lng ?? ""}`;
-      if (nextArcKey !== arcKey) {
-        arcKey = nextArcKey;
-        arcStarted = time;
-        userMarker.visible = !!user;
-        if (user) {
-          userPosition = point(user.lat, user.lng, 1.016);
-          userMarker.position.copy(userPosition);
-        }
-        if (user && server && focusing) {
-          const from = point(user.lat, user.lng),
-            to = point(server.lat, server.lng),
-            rotation = new T.Quaternion().setFromUnitVectors(from, to);
-          arcPoints = Array.from({ length: 129 }, (_, i) => {
-            const t = i / 128;
-            return from
-              .clone()
-              .applyQuaternion(new T.Quaternion().identity().slerp(rotation, t))
-              .multiplyScalar(1.014 + 0.045 * Math.sin(Math.PI * t));
-          });
-          arcGeometry.setFromPoints(arcPoints);
-          arcGeometry.setDrawRange(0, 0);
-        }
+      lastPhase = p.phase;
+      lastSession = p.sessionKey;
+      lastFocusing = focusing;
+
+      if (focusing && route && (viewChanged || lastAspect !== camera.aspect)) {
+        fit = fitRoute(route, camera.aspect, camera.fov);
+        lastAspect = camera.aspect;
       }
-      if (user && userLabel.current) {
-        const world = userPosition.clone().applyQuaternion(globe.quaternion),
-          projection = world.clone().project(camera);
-        const front =
-          world
-            .clone()
-            .normalize()
-            .dot(camera.position.clone().sub(world).normalize()) > 0.12;
-        userLabel.current.style.transform = `translate(${(projection.x * 0.5 + 0.5) * width}px,${(-projection.y * 0.5 + 0.5) * height - 18}px) translate(-50%,-100%)`;
-        userLabel.current.style.opacity =
-          front &&
-          Math.abs(projection.x) < 0.95 &&
-          Math.abs(projection.y) < 0.95
-            ? "1"
-            : "0";
-      }
-      const arcProgress =
-        focusing && user ? Math.min(1, (time - arcStarted) / 2600) : 0;
-      arcMat.opacity +=
-        ((focusing && user?.lat !== undefined ? 0.8 : 0) - arcMat.opacity) *
-        Math.min(1, dt * 7);
-      if (focusing && user)
-        arcGeometry.setDrawRange(
-          0,
-          Math.max(0, Math.floor((1 - Math.pow(1 - arcProgress, 3)) * 129)),
+      const elapsed = reducedMotion
+        ? 1
+        : Math.min(1, (time - transitionStart) / ROUTE_DURATION_MS);
+      focusProgress = Math.max(focusProgress, elapsed);
+      const eased = 1 - (1 - focusProgress) ** 4;
+      if (focusing && fit) {
+        globe.quaternion.slerpQuaternions(startRotation, fit.rotation, eased);
+        camera.position.z = T.MathUtils.lerp(
+          startDistance,
+          fit.distance,
+          eased,
         );
-      element.dataset.arcProgress = arcProgress.toFixed(3);
-      element.dataset.arcDrawCount = String(arcGeometry.drawRange.count);
-      element.dataset.userLocation = user ? user.source : "none";
-      // Quartic ease-out: fast opening movement and a slow, exact final approach.
-      const eased = systemReduced.matches ? 1 : 1 - Math.pow(1 - progress, 4),
-        idleDistance = Math.max(3.05, 2.95 / Math.min(camera.aspect, 1));
-      if (focusing) {
-        globe.quaternion.slerpQuaternions(startRotation, target, eased);
-        camera.position.z = T.MathUtils.lerp(startDistance, 1.88, eased);
       } else {
+        if (!reducedMotion) idleTime += dt;
+        idleRotation
+          .setFromAxisAngle(TOUR_AXIS, 0.32 * Math.sin(idleTime * 0.072))
+          .multiply(IDLE_ROTATION);
+        const idleDistance = Math.max(3.15, 2.95 / Math.min(camera.aspect, 1));
+        globe.quaternion.slerpQuaternions(startRotation, idleRotation, eased);
         camera.position.z = T.MathUtils.lerp(
           startDistance,
           idleDistance,
           eased,
         );
-        if (!systemReduced.matches)
-          globe.rotateY(dt * (p.reduced ? 0.012 : 0.023));
       }
-      marker.visible = halo.visible = known;
-      if (known && label.current) {
-        const world = location.clone().applyQuaternion(globe.quaternion),
-          projected = world.clone().project(camera),
-          front =
-            world
-              .clone()
-              .normalize()
-              .dot(camera.position.clone().sub(world).normalize()) > 0.15;
-        label.current.style.transform = `translate(${(projected.x * 0.5 + 0.5) * width}px,${(-projected.y * 0.5 + 0.5) * height - 20}px) translate(-50%,-100%)`;
-        label.current.style.opacity =
-          front && Math.abs(projected.x) < 0.9 && Math.abs(projected.y) < 0.9
-            ? "1"
-            : "0";
+
+      let drawnSegments = 0;
+      tracer.visible = false;
+      if (focusing && route && route.angle > MIN_ROUTE_ANGLE) {
+        if (core.geometry === emptyArc) {
+          core.geometry = new T.TubeGeometry(
+            route,
+            ROUTE_SEGMENTS,
+            0.0032,
+            TUBE_SIDES,
+          );
+          glow.geometry = new T.TubeGeometry(
+            route,
+            ROUTE_SEGMENTS,
+            0.008,
+            TUBE_SIDES,
+          );
+        }
+        arcProgress = Math.max(arcProgress, elapsed);
+        const reveal = 1 - (1 - arcProgress) ** 3;
+        drawnSegments = Math.floor(reveal * ROUTE_SEGMENTS);
+        const indexCount = drawnSegments * TUBE_SIDES * 6;
+        core.geometry.setDrawRange(0, indexCount);
+        glow.geometry.setDrawRange(0, indexCount);
+        tracer.visible =
+          !reducedMotion && drawnSegments > 0 && drawnSegments < ROUTE_SEGMENTS;
+        if (tracer.visible)
+          route.getPointAt(drawnSegments / ROUTE_SEGMENTS, tracer.position);
       }
+      const fadeOpacity = focusing
+        ? 1
+        : reducedMotion
+          ? 0
+          : Math.max(0, 1 - (time - fadeStart) / 450);
+      if (focusing) lastDrawnSegments = drawnSegments;
+      else if (fadeOpacity > 0 && core.geometry !== emptyArc)
+        drawnSegments = lastDrawnSegments;
+      coreMaterial.opacity = fadeOpacity;
+      glowMaterial.opacity = 0.14 * fadeOpacity;
+      core.visible = glow.visible = drawnSegments > 0 && fadeOpacity > 0;
+      element.dataset.arcOpacity = (core.visible ? fadeOpacity : 0).toFixed(3);
+      element.dataset.arcProgress = arcProgress.toFixed(3);
+      element.dataset.arcDrawCount = String(
+        drawnSegments ? drawnSegments + 1 : 0,
+      );
+
+      marker.visible = halo.visible = !!server;
+      scene.updateMatrixWorld();
+      camera.updateMatrixWorld();
+      const originVisible = projectPin(MOSCOW_POSITION, projectedOrigin);
+      const destinationVisible =
+        !!server && projectPin(marker.position, projectedDestination);
+      const pinsClose =
+        originVisible &&
+        destinationVisible &&
+        Math.abs(projectedOrigin.x - projectedDestination.x) < 120 &&
+        Math.abs(projectedOrigin.y - projectedDestination.y) < 44;
+      const originBelow = projectedOrigin.y >= projectedDestination.y;
+      placePin(
+        originLabel.current,
+        projectedOrigin,
+        originVisible,
+        pinsClose && originBelow,
+      );
+      placePin(
+        label.current,
+        projectedDestination,
+        destinationVisible,
+        pinsClose && !originBelow,
+      );
       if (time - lastHoverCheck > 85) {
         lastHoverCheck = time;
         let next = -1;
         if (pointer) {
-          scene.updateMatrixWorld(true);
           ray.setFromCamera(pointer, camera);
           const hit = ray.intersectObject(sphere)[0];
           if (hit) {
@@ -525,7 +637,7 @@ export default function Globe(props: Props) {
       }
       element.dataset.cameraDistance = camera.position.z.toFixed(3);
       element.dataset.rotation = globe.quaternion.y.toFixed(5);
-      element.dataset.focusProgress = progress.toFixed(3);
+      element.dataset.focusProgress = focusProgress.toFixed(3);
       renderer.render(scene, camera);
     };
     frame = requestAnimationFrame(draw);
@@ -535,37 +647,33 @@ export default function Globe(props: Props) {
       document.removeEventListener("visibilitychange", visibility);
       renderer.domElement.removeEventListener("pointermove", move);
       renderer.domElement.removeEventListener("pointerleave", leave);
+      releaseArc();
+      fillPoints.geometry.dispose();
+      serverPoints.geometry.dispose();
       resources.forEach((r) => r.dispose());
       renderer.dispose();
       renderer.forceContextLoss();
       renderer.domElement.remove();
     };
-  }, [geometryKey]);
+  }, []);
   return (
     <div
       className="globe-view"
       ref={host}
       data-interactive="hover-only"
+      data-origin="moscow"
       data-phase={props.phase}
       aria-label="Глобус. Наведите на страну, чтобы подсветить границы. Ручное вращение и масштабирование отключены."
     >
       <div ref={label} className="globe-pin">
         {selected && (
           <>
-            <Flag country={selected.country} />
-            <span>{selected.city}</span>
+            {selected.country !== "??" && <Flag country={selected.country} />}
+            <span>{selected.city || selected.name}</span>
           </>
         )}
       </div>
-      <div
-        ref={userLabel}
-        className="user-pin"
-        title={
-          props.userLocation?.source === "ip"
-            ? "Приблизительно по IP"
-            : "Геолокация устройства"
-        }
-      >
+      <div ref={originLabel} className="user-pin">
         Вы
       </div>
       <div className="country-tooltip" ref={hoverLabel} />

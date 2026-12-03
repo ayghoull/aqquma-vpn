@@ -1,0 +1,33 @@
+name: Isolated Windows TUN stability
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  tun-stability:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: ./scripts/download-core.ps1
+      - name: Rust regressions
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --test-threads=1
+      - name: Actual TUN on disposable runner only
+        env:
+          AQQUMA_ALLOW_CI_TUN: '1'
+        run: node scripts/tun-stability-ci.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-tun-stability
+          path: |
+            .test-data/ci-tun/tun-stability-report.json
+            .test-data/ci-tun/client-test.log
+            .test-data/ci-tun/relay-test.log

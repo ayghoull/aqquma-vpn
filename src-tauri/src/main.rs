@@ -1,14 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod applications;
-mod autopilot;
 mod core;
 mod diagnostics;
 mod elevation;
+mod health;
 mod hybrid;
 #[cfg(test)]
 mod integration_tests;
 mod latency;
-mod location;
 mod metrics;
 mod model;
 mod platform;
@@ -26,7 +25,7 @@ use crate::{
 };
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     time::Duration,
@@ -45,6 +44,7 @@ async fn pick_applications() -> Result<Vec<Application>, String> {
 }
 pub struct AppState {
     engine: Shared,
+    connection_intent: Arc<AtomicU64>,
     operation: Mutex<()>,
     latency_lock: Mutex<()>,
     update_lock: Mutex<()>,
@@ -57,39 +57,6 @@ async fn get_state(state: State<'_, AppState>) -> Result<Snapshot, String> {
     Ok(state.engine.lock().await.snapshot())
 }
 #[tauri::command]
-async fn set_user_location(
-    mut location: UserLocation,
-    state: State<'_, AppState>,
-) -> Result<Snapshot, String> {
-    if location.source != "device" {
-        return Err("Ожидаются координаты устройства".into());
-    }
-    location::validate(&location)?;
-    location.updated_at = now();
-    let mut e = state.engine.lock().await;
-    e.user_location = Some(location);
-    e.emit();
-    Ok(e.snapshot())
-}
-#[tauri::command]
-async fn locate_user(state: State<'_, AppState>) -> Result<Snapshot, String> {
-    let _operation = state.operation.lock().await;
-    {
-        let e = state.engine.lock().await;
-        if e.app.config().identifier.ends_with(".preview") {
-            return Err("Preview не запрашивает геолокацию по сети".into());
-        }
-        if e.status != "disconnected" && e.status != "error" {
-            return Err("Координаты по IP определяются до включения VPN. Используйте геолокацию устройства или сохранённую точку.".into());
-        }
-    }
-    let location = location::by_ip().await?;
-    let mut e = state.engine.lock().await;
-    e.user_location = Some(location);
-    e.emit();
-    Ok(e.snapshot())
-}
-#[tauri::command]
 fn preview_sound(profile: String, connected: bool) -> Result<(), String> {
     if sound::samples(&profile, connected).is_none() {
         return Err("Неизвестный звук".into());
@@ -98,8 +65,16 @@ fn preview_sound(profile: String, connected: bool) -> Result<(), String> {
     Ok(())
 }
 async fn connect_impl(state: &AppState, id: &str) -> Result<Snapshot, String> {
+    let intent = state
+        .connection_intent
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
     let _op = state.operation.lock().await;
     let mut e = state.engine.lock().await;
+    if state.connection_intent.load(Ordering::Acquire) != intent {
+        return Ok(e.snapshot());
+    }
+    e.session_intent = intent;
     e.cancel_reconnect();
     e.connect(id, state.engine.clone()).await?;
     Ok(e.snapshot())
@@ -110,6 +85,7 @@ async fn connect_server(id: String, state: State<'_, AppState>) -> Result<Snapsh
 }
 #[tauri::command]
 async fn disconnect(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    state.connection_intent.fetch_add(1, Ordering::AcqRel);
     let _op = state.operation.lock().await;
     let mut e = state.engine.lock().await;
     e.stop().await?;
@@ -141,12 +117,13 @@ async fn replace_subscription(
     sub: Subscription,
 ) -> Result<Snapshot, String> {
     let mut e = state.engine.lock().await;
-    let was_connected = e.status == "connected";
-    let selected = e
-        .selected
-        .clone()
-        .filter(|id| sub.servers.iter().any(|s| &s.id == id))
-        .or_else(|| sub.servers.first().map(|s| s.id.clone()));
+    let was_connected = matches!(e.status.as_str(), "connected" | "connecting");
+    let selected = core::refreshed_selection(
+        e.secret.subscription.as_ref(),
+        e.selected.as_deref(),
+        &sub,
+        was_connected,
+    );
     let replacement = storage::Secrets {
         url,
         device: e.secret.device.clone(),
@@ -156,6 +133,7 @@ async fn replace_subscription(
     if was_connected {
         e.stop().await?;
     }
+    e.subscription_generation = e.subscription_generation.wrapping_add(1);
     e.secret = replacement;
     e.selected = selected;
     e.error = None;
@@ -163,6 +141,8 @@ async fn replace_subscription(
     if was_connected {
         if let Some(id) = e.selected.clone() {
             e.connect(&id, state.engine.clone()).await?;
+        } else {
+            e.selected_removed();
         }
     }
     e.emit();
@@ -189,6 +169,7 @@ async fn forget_subscription(state: State<'_, AppState>) -> Result<Snapshot, Str
     e.stop().await?;
     e.secret.url.clear();
     e.secret.subscription = None;
+    e.subscription_generation = e.subscription_generation.wrapping_add(1);
     storage::save(&e.dir, &e.secret)?;
     e.selected = None;
     e.emit();
@@ -248,7 +229,7 @@ async fn save_preferences(
 #[tauri::command]
 async fn measure_servers(state: State<'_, AppState>) -> Result<Snapshot, String> {
     let _guard = state.latency_lock.lock().await;
-    latency::measure(state.engine.clone(), false).await?;
+    latency::measure(state.engine.clone()).await?;
     Ok(state.engine.lock().await.snapshot())
 }
 #[tauri::command]
@@ -352,6 +333,9 @@ fn show(app: &tauri::AppHandle) {
     }
 }
 fn exit_clean(app: tauri::AppHandle) {
+    app.state::<AppState>()
+        .connection_intent
+        .fetch_add(1, Ordering::AcqRel);
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         let _op = state.operation.lock().await;
@@ -382,8 +366,6 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             get_state,
-            set_user_location,
-            locate_user,
             preview_sound,
             connect_server,
             disconnect,
@@ -432,6 +414,11 @@ fn main() {
                 .map(|e| e.prefs.close_to_tray)
                 .unwrap_or(true);
             app.manage(AppState {
+                connection_intent: shared
+                    .try_lock()
+                    .expect("New engine is unlocked")
+                    .connection_intent
+                    .clone(),
                 engine: shared.clone(),
                 operation: Mutex::new(()),
                 latency_lock: Mutex::new(()),
@@ -440,7 +427,7 @@ fn main() {
                 close_to_tray: AtomicBool::new(close),
             });
             tray::setup(app.handle())?;
-            autopilot::spawn(app.handle().clone());
+            health::spawn(app.handle().clone());
             updates::spawn(app.handle().clone());
             #[cfg(windows)]
             if let Some(w) = app.get_webview_window("main") {
@@ -457,12 +444,14 @@ fn main() {
                 }
             }
             let tick = shared.clone();
+            let recovery_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut timer = tokio::time::interval(Duration::from_secs(1));
                 timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     timer.tick().await;
                     tick.lock().await.tick(tick.clone()).await;
+                    health::retry_if_due(&recovery_app).await;
                 }
             });
             let refresh = app.handle().clone();

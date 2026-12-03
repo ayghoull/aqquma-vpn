@@ -1,5 +1,6 @@
 export interface Server {
   id: string;
+  isAuto?: boolean;
   name: string;
   country: string;
   city: string;
@@ -50,7 +51,6 @@ export interface Preferences {
   closeToTray: boolean;
   reduceMotion: boolean;
   autoReconnect: boolean;
-  autopilot: boolean;
   autoCheckUpdates: boolean;
   autoUpdate: boolean;
   soundProfile: "off" | "air" | "glass" | "digital" | "soft";
@@ -78,14 +78,14 @@ export interface Snapshot {
   verified: boolean;
   connectionWarning: string | null;
   userLocation: UserLocation | null;
-  fastestId: string | null;
+  connectionGeneration: number;
   logs: LogEntry[];
 }
 export interface UserLocation {
   lat: number;
   lng: number;
   label: string;
-  source: "device" | "ip";
+  source: "fixed";
   accuracyM: number | null;
   updatedAt: number;
 }

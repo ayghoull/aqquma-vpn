@@ -123,13 +123,15 @@ try {
   const end = Number(
     await page.locator(".globe-view").getAttribute("data-camera-distance"),
   );
+  console.log({ before, early, middle, end });
   assert.ok(
-    before - early > 0.25 &&
+    before - early > 0.1 &&
       early > middle &&
       middle > end &&
-      Math.abs(end - 1.88) < 0.02,
+      end > 1 &&
+      middle - end < early - middle,
   );
-  check("Fast start with slow final country approach");
+  check("Fast start with slow final country approach and fitted route");
   await page.screenshot({
     path: path.join(output, "AQQUMA-VPN-v05-country.png"),
   });

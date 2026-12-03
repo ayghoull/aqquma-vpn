@@ -29,7 +29,8 @@ fn port() -> Result<u16, String> {
 }
 pub fn requested() -> bool {
     let args = std::env::args().collect::<Vec<_>>();
-    if !args.iter().any(|a| a == "--diagnose-core") {
+    let subscription_only = args.iter().any(|a| a == "--diagnose-subscription");
+    if !subscription_only && !args.iter().any(|a| a == "--diagnose-core") {
         return false;
     }
     let dir = std::env::var_os("LOCALAPPDATA")
@@ -38,14 +39,24 @@ pub fn requested() -> bool {
         .join("com.aqquma.vpn");
     let result = tokio::runtime::Runtime::new()
         .map_err(|_| "Не удалось создать среду диагностики".to_string())
-        .and_then(|rt| rt.block_on(run(&dir)));
+        .and_then(|rt| {
+            rt.block_on(async {
+                if subscription_only {
+                    inspect_subscription(&dir).await
+                } else {
+                    run(&dir).await
+                }
+            })
+        });
     let report = match result {
         Ok(v) => v,
         Err(error) => {
             json!({"ok":false,"mode":"proxy","time":now(),"error":error})
         }
     };
-    let name = if args.iter().any(|a| a == "--hysteria2") {
+    let name = if subscription_only {
+        "diagnostic-subscription.json"
+    } else if args.iter().any(|a| a == "--hysteria2") {
         "diagnostic-hysteria2.json"
     } else {
         "diagnostic-proxy.json"
@@ -53,6 +64,16 @@ pub fn requested() -> bool {
     let _ = std::fs::write(dir.join(name), serde_json::to_vec_pretty(&report).unwrap());
     println!("{report}");
     true
+}
+async fn inspect_subscription(dir: &std::path::Path) -> Result<serde_json::Value, String> {
+    let secrets = storage::load(dir)?;
+    if secrets.url.is_empty() {
+        return Err("Нет сохранённой подписки".into());
+    }
+    let sub = crate::subscription::fetch(&secrets.url, &secrets.device).await?;
+    Ok(
+        json!({"ok":true,"mode":"subscription-only","time":now(),"profiles":sub.servers.len(),"autoProfiles":sub.servers.iter().filter(|s|s.is_auto).count(),"ordinaryProfiles":sub.servers.iter().filter(|s|!s.is_auto).count(),"hysteria2Profiles":sub.servers.iter().filter(|s|s.outbound["type"]=="hysteria2").count(),"warnings":sub.warnings.len(),"coreStarted":false,"networkSettingsChanged":false,"cacheChanged":false}),
+    )
 }
 async fn run(dir: &std::path::Path) -> Result<serde_json::Value, String> {
     if dir.join("proxy-recovery.json").exists() {
@@ -78,7 +99,7 @@ async fn run(dir: &std::path::Path) -> Result<serde_json::Value, String> {
     let proxy_port = port()?;
     let api_port = port()?;
     let token = uuid::Uuid::new_v4().to_string();
-    let mut servers = sub.servers.clone();
+    let mut servers = vec![selected.clone()];
     let _hybrid = crate::hybrid::Session::start(dir, &mut servers, Some(&selected.id)).await?;
     let config = routing::build(routing::ConfigInput {
         servers: &servers,

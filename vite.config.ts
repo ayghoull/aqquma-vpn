@@ -9,6 +9,7 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 1420,
     strictPort: true,
+    fs: { allow: [".", "./node_modules", "../../node_modules"] },
     watch: {
       ignored: ["**/src-tauri/**", "**/.test-data/**", "**/.downloads/**"],
     },

@@ -95,7 +95,6 @@ pub struct Preferences {
     pub close_to_tray: bool,
     pub reduce_motion: bool,
     pub auto_reconnect: bool,
-    pub autopilot: bool,
     pub auto_check_updates: bool,
     pub auto_update: bool,
     pub sound_profile: String,
@@ -110,7 +109,6 @@ impl Default for Preferences {
             close_to_tray: true,
             reduce_motion: false,
             auto_reconnect: true,
-            autopilot: false,
             auto_check_updates: true,
             auto_update: false,
             sound_profile: "air".into(),
@@ -143,7 +141,7 @@ pub struct Snapshot {
     pub verified: bool,
     pub connection_warning: Option<String>,
     pub user_location: Option<UserLocation>,
-    pub fastest_id: Option<String>,
+    pub connection_generation: u64,
     pub logs: Vec<LogEntry>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -161,4 +159,17 @@ pub fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+impl UserLocation {
+    pub fn moscow() -> Self {
+        Self {
+            lat: 55.7558,
+            lng: 37.6173,
+            label: "Москва".into(),
+            source: "fixed".into(),
+            accuracy_m: None,
+            updated_at: 0,
+        }
+    }
 }
