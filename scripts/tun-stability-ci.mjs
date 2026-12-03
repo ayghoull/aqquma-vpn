@@ -10,6 +10,7 @@ if (
   process.exit(2);
 }
 const { spawn, execFileSync } = await import("node:child_process");
+const { isDeepStrictEqual } = await import("node:util");
 const fs = await import("node:fs/promises"),
   path = await import("node:path"),
   net = await import("node:net"),
@@ -104,7 +105,7 @@ const restored = async () => {
     after = snapshot();
     if (
       !after.testAdapters.length &&
-      JSON.stringify(before) === JSON.stringify(after)
+      isDeepStrictEqual(before, after)
     )
       return true;
     await sleep(250);
