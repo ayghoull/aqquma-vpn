@@ -1,4 +1,6 @@
 //! All network authority checks live in Rust, never in the WebView.
+#[path = "provider.rs"]
+mod provider;
 use crate::model::{now, Server, Subscription};
 use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
@@ -66,20 +68,60 @@ pub async fn bounded_body(r: reqwest::Response) -> Result<Vec<u8>, String> {
     }
     Ok(out)
 }
-pub async fn fetch(raw: &str, device: &str) -> Result<Subscription, String> {
-    let url = validate_url(raw)?;
-    let response = http_client()?
+fn request(
+    client: &reqwest::Client,
+    url: Url,
+    device: &str,
+    json_profiles: bool,
+) -> reqwest::RequestBuilder {
+    let (ua, accept) = if json_profiles {
+        (
+            concat!(
+                "AQQUMA/",
+                env!("CARGO_PKG_VERSION"),
+                " (Windows; profile-format=incy-json)"
+            ),
+            "application/json, text/plain;q=0.9",
+        )
+    } else {
+        (
+            concat!("AQQUMA/", env!("CARGO_PKG_VERSION"), " (Windows; sing-box)"),
+            "text/plain",
+        )
+    };
+    client
         .get(url)
-        .header("User-Agent", "AQQUMA/0.1 (Windows; sing-box)")
-        .header("Accept", "text/plain")
+        .header("User-Agent", ua)
+        .header("Accept", accept)
         .header("X-Hwid", device)
         .header("X-Device-Id", device)
         .header("X-Device-OS", "Windows")
         .header("X-Device-Name", "AQQUMA Desktop")
         .header("X-Client", "AQQUMA")
+}
+pub async fn fetch(raw: &str, device: &str) -> Result<Subscription, String> {
+    let url = validate_url(raw)?;
+    fetch_at(&http_client()?, url, device).await
+}
+async fn fetch_at(
+    client: &reqwest::Client,
+    url: Url,
+    device: &str,
+) -> Result<Subscription, String> {
+    const NETWORK_ERROR: &str =
+        "Не удалось загрузить подписку. Проверьте интернет и доступность AQQUMA.";
+    let mut response = request(client, url.clone(), device, true)
         .send()
         .await
-        .map_err(|_| "Не удалось загрузить подписку. Проверьте интернет и доступность AQQUMA.")?;
+        .map_err(|_| NETWORK_ERROR)?;
+    if matches!(response.status().as_u16(), 406 | 415)
+        && !response.headers().contains_key("x-subscription-error")
+    {
+        response = request(client, url, device, false)
+            .send()
+            .await
+            .map_err(|_| NETWORK_ERROR)?;
+    }
     if response.status().is_redirection() {
         return Err(
             "Сервер перенаправляет запрос. Для безопасности перенаправления запрещены.".into(),
@@ -173,11 +215,35 @@ pub fn parse(body: &str, title: &str, info: &str) -> Result<Subscription, String
     if total > 0 && upload.saturating_add(download) >= total {
         return Err("Трафик подписки исчерпан".into());
     }
-    let raw = if body.contains("://") {
+    if body.len() > MAX_BODY {
+        return Err("Ответ сервера слишком большой".into());
+    }
+    let body = body.trim().trim_start_matches('\u{feff}').trim_start();
+    let raw = if body.starts_with(['[', '{']) || body.contains("://") {
         body.to_owned()
     } else {
         String::from_utf8(decode64(body)?).map_err(|_| "Некорректный список серверов")?
     };
+    let (servers, warnings) = if raw.trim_start().starts_with(['[', '{']) {
+        provider::profiles(&raw)?
+    } else {
+        share_profiles(&raw)?
+    };
+    if servers.is_empty() {
+        return Err("В подписке нет совместимых серверов. Нужны VLESS, VMess, Trojan, Shadowsocks или Hysteria2; XHTTP обрабатывает встроенный Xray.".into());
+    }
+    Ok(Subscription {
+        title: decode(title),
+        upload,
+        download,
+        total,
+        expire,
+        updated_at: now(),
+        warnings,
+        servers,
+    })
+}
+fn share_profiles(raw: &str) -> Result<(Vec<Server>, Vec<String>), String> {
     let mut servers = vec![];
     let mut warnings = vec![];
     let mut seen = std::collections::HashSet::new();
@@ -194,19 +260,7 @@ pub fn parse(body: &str, title: &str, info: &str) -> Result<Subscription, String
             Err(reason) => warnings.push(format!("Профиль {}: {}", index + 1, reason)),
         }
     }
-    if servers.is_empty() {
-        return Err("В подписке нет совместимых серверов. Нужны VLESS, VMess, Trojan, Shadowsocks или Hysteria2; XHTTP обрабатывает встроенный Xray.".into());
-    }
-    Ok(Subscription {
-        title: decode(title),
-        upload,
-        download,
-        total,
-        expire,
-        updated_at: now(),
-        warnings,
-        servers,
-    })
+    Ok((servers, warnings))
 }
 fn tls(u: &Url, q: &HashMap<String, String>) -> Result<Value, String> {
     if q.get("allowInsecure")
@@ -669,6 +723,8 @@ fn make_server(raw: &str, name: &str, mut outbound: Value) -> Server {
         ping_failures: 0,
         ping_updated_at: None,
         load: None,
+        is_auto: false,
+        xray_group: Value::Null,
         outbound,
         xray,
     }
@@ -759,5 +815,240 @@ mod tests {
         let s = parse_link(VLESS).unwrap();
         assert!(!serde_json::to_string(&s).unwrap().contains("public_key"));
         assert!(!serde_json::to_string(&s).unwrap().contains("uuid"));
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+    #[test]
+    fn provider_request_identifies_aqquma_and_explicit_json_format() {
+        let url = validate_url("https://sub.aqquma.online/abcdefghijklmnop").unwrap();
+        let req = request(&http_client().unwrap(), url, "fixture-device", true)
+            .build()
+            .unwrap();
+        let ua = req.headers()["User-Agent"].to_str().unwrap();
+        assert!(ua.starts_with("AQQUMA/"));
+        assert!(ua.contains("profile-format=incy-json"));
+        assert_eq!(req.headers()["X-Hwid"], "fixture-device");
+        let accept = req.headers()["Accept"].to_str().unwrap();
+        assert!(accept.starts_with("application/json") && accept.contains("text/plain"));
+    }
+    #[tokio::test]
+    async fn provider_falls_back_to_share_links_on_negotiation_failure() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!(
+            "http://{}/fixture",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let body = "hy2://fixture-password@fixture.example.com:443#Finland";
+            let requests=[
+                ("application/json","HTTP/1.1 406 Not Acceptable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_string()),
+                ("accept: text/plain",format!("HTTP/1.1 200 OK\r\nConnection: close\r\nSubscription-Userinfo: upload=1;download=1;total=10\r\nContent-Length: {}\r\n\r\n{body}",body.len()))
+            ];
+            for (expected, reply) in requests {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut header = Vec::new();
+                loop {
+                    let mut buf = [0u8; 1024];
+                    let n = socket.read(&mut buf).await.unwrap();
+                    assert!(n > 0 && header.len() < 16384);
+                    header.extend_from_slice(&buf[..n]);
+                    if header.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                assert!(String::from_utf8_lossy(&header)
+                    .to_ascii_lowercase()
+                    .contains(expected));
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let sub = fetch_at(&client, url, "synthetic").await.unwrap();
+        assert_eq!(sub.servers[0].country, "FI");
+        server.await.unwrap();
+    }
+    fn node(tag: &str, host: &str) -> Value {
+        json!({"tag":tag, "protocol":"vless", "settings":{"vnext":[{"address":host, "port":443, "users":[{"id":"11111111-1111-4111-8111-111111111111","encryption":"none"}]}]},
+            "streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"}}})
+    }
+    fn hy2() -> Value {
+        json!({"tag":"node-two","protocol":"hysteria","settings":{"version":2,"address":"hy.example.com","port":443},
+            "streamSettings":{"network":"hysteria","security":"tls","hysteriaSettings":{"version":2,"auth":"fixture-pass"},"tlsSettings":{"serverName":"example.com","alpn":["h3"]}}})
+    }
+    fn auto(nodes: Vec<Value>) -> Value {
+        json!({"remarks":"⚡ Авто", "outbounds":nodes,"api":{"tag":"untrusted"},
+          "inbounds":[{"listen":"0.0.0.0","tag":"untrusted"}],"log":{"access":"file://untrusted"},
+          "dns":{"servers":["127.0.0.1"]}, "routing":{"rules":[{"domain":["ext:untrusted.dat:all"]}],
+            "balancers":[{"tag":"bal","selector":["node-"],"strategy":{"type":"leastLoad"}}]},
+          "burstObservatory":{"subjectSelector":["node-"],"pingConfig":{"destination":"https://untrusted.invalid/","interval":"10s","sampling":3,"timeout":"5s"}}})
+    }
+    fn import(body: &Value) -> Result<Subscription, String> {
+        parse(
+            &body.to_string(),
+            "AQQUMA",
+            "upload=3;download=7;total=1000",
+        )
+    }
+
+    #[test]
+    fn provider_single_proxy_with_placeholder_balancer_stays_selectable() {
+        let mut vless = node("node-one", "vpn.example.com");
+        vless["streamSettings"] = json!({"network":"tcp","security":"reality","realitySettings":{"publicKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","serverName":"example.com","fingerprint":"chrome","shortId":"abcd"}});
+        vless["settings"]["vnext"][0]["users"][0]["flow"] = json!("xtls-rprx-vision");
+        let mut xhttp = node("node-three", "xhttp.example.com");
+        xhttp["streamSettings"]["network"] = json!("xhttp");
+        xhttp["streamSettings"]["xhttpSettings"] =
+            json!({"host":"example.com","path":"/tunnel","mode":"auto"});
+        let members = vec![vless, hy2(), xhttp];
+        let mut profiles = vec![auto(members.clone())];
+        for member in &members {
+            profiles.push(json!({"remarks":"Finland","outbounds":[member,{"protocol":"freedom"},{"protocol":"blackhole"}],
+                "routing":{"balancers":[{"selector":[member["tag"]],"strategy":null}]}}));
+        }
+        let sub = import(&json!(profiles)).unwrap();
+        assert_eq!(sub.servers.len(), 4);
+        assert!(sub.servers[1..]
+            .iter()
+            .all(|server| !server.is_auto && server.country == "FI"));
+        let (config, ports) = crate::hybrid::config(&mut sub.servers.clone(), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ports.len(), 2);
+        assert_eq!(
+            config["routing"]["rules"][1]["outboundTag"],
+            sub.servers[3].id
+        );
+        assert_eq!(
+            config["routing"]["balancers"][0]["selector"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn provider_group_and_nodes_roundtrip_without_disclosing_credentials() {
+        let v = node("node-one", "vpn.example.com");
+        let body = json!([{"remarks":"Finland","outbounds":[v]}, {"remarks":"Germany","outbounds":[hy2()]}, auto(vec![v.clone(),hy2(),node("node-bad","127.0.0.1")]), {"remarks":"ignored","outbounds":[{"protocol":"dns"}]}]);
+        let sub = import(&body).unwrap();
+        assert_eq!(sub.servers.len(), 3);
+        assert_eq!(sub.servers[0].name, "⚡ Авто");
+        assert_eq!(sub.servers[0].country, "??");
+        assert_eq!(sub.servers[1].country, "FI");
+        assert_eq!(sub.servers[2].outbound["type"], "hysteria2");
+        assert_eq!(sub.servers[2].outbound["password"], "fixture-pass");
+        assert!(!sub.warnings.is_empty());
+        assert_eq!(
+            sub.servers[0].id,
+            import(&json!([auto(vec![hy2(), v.clone()])]))
+                .unwrap()
+                .servers[0]
+                .id
+        );
+        let public = serde_json::to_value(&sub).unwrap();
+        assert_eq!(public["servers"][0]["isAuto"], true);
+        let public = public.to_string();
+        for secret in [
+            "fixture-pass",
+            "11111111-1111",
+            "example.com",
+            "untrusted",
+            "xrayGroup",
+        ] {
+            assert!(!public.contains(secret));
+        }
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        crate::storage::save(
+            &dir,
+            &crate::storage::Secrets {
+                subscription: Some(sub),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut restored = crate::storage::load(&dir)
+            .unwrap()
+            .subscription
+            .unwrap()
+            .servers;
+        let (config, ports) = crate::hybrid::config(&mut restored, None).unwrap().unwrap();
+        assert_eq!(ports.len(), 1);
+        assert_eq!(config["outbounds"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            config["routing"]["balancers"][0]["strategy"]["type"],
+            "leastLoad"
+        );
+        assert_eq!(
+            config["routing"]["rules"][0]["balancerTag"],
+            config["routing"]["balancers"][0]["tag"]
+        );
+        assert_eq!(config["burstObservatory"]["pingConfig"]["interval"], "10s");
+        assert_eq!(config["burstObservatory"]["pingConfig"]["sampling"], 3);
+        assert_eq!(config["inbounds"][0]["settings"]["auth"], "password");
+        assert!(config.to_string().contains("fixture-pass"));
+        assert!(!config.to_string().contains("untrusted"));
+        let path = dir.join("check.json");
+        std::fs::write(&path, config.to_string()).unwrap();
+        let result = crate::platform::quiet(
+            std::process::Command::new(crate::hybrid::binary())
+                .args(["run", "-test", "-c"])
+                .arg(&path),
+        )
+        .output()
+        .unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(dir.join("subscription.encrypted")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+    }
+
+    #[test]
+    fn provider_import_rejects_bad_candidates_without_poisoning_good_profiles() {
+        let good = node("node-one", "vpn.example.com");
+        let mut bad = vec![
+            node("node-local", "[::ffff:127.0.0.1]"),
+            node("node-local", "localhost."),
+            node("node-local", "10.0.0.1"),
+        ];
+        for (ptr, value) in [
+            ("/streamSettings/tlsSettings", json!({"allowInsecure":true})),
+            (
+                "/streamSettings/tlsSettings",
+                json!({"certificates":[{"certificateFile":"key.pem"}]}),
+            ),
+            (
+                "/streamSettings",
+                json!({"network":"xhttp","xhttpSettings":{"extra":{"downloadSettings":{"address":"127.0.0.1"}}}}),
+            ),
+            ("/protocol", json!("freedom")),
+        ] {
+            let mut item = good.clone();
+            *item.pointer_mut(ptr).unwrap() = value;
+            bad.push(item);
+        }
+        for item in bad {
+            let body = json!([{"remarks":"Skip","outbounds":[item]},{"remarks":"Finland","outbounds":[good]}]);
+            let sub = import(&body).unwrap();
+            assert_eq!(sub.servers.len(), 1);
+            assert_eq!(sub.servers[0].country, "FI");
+        }
+        let mut invalid = auto(vec![good.clone(), hy2()]);
+        invalid["routing"]["balancers"][0]["strategy"]["type"] = json!("random");
+        assert!(import(&invalid).is_err());
     }
 }

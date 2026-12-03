@@ -26,6 +26,7 @@ pub fn save(dir: &Path, s: &Secrets) -> Result<(), String> {
         for (i, server) in sub.servers.iter().enumerate() {
             v["servers"][i]["outbound"] = server.outbound.clone();
             v["servers"][i]["xray"] = server.xray.clone();
+            v["servers"][i]["xrayGroup"] = server.xray_group.clone();
         }
         v
     });

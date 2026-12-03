@@ -22,6 +22,10 @@ pub struct Server {
     #[serde(default)]
     pub ping_failures: u8,
     pub load: Option<u8>,
+    #[serde(default)]
+    pub is_auto: bool,
+    #[serde(skip_serializing, default)]
+    pub xray_group: Value,
     #[serde(skip_serializing, default)]
     pub outbound: Value,
     #[serde(skip_serializing, default)]

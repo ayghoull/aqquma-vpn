@@ -23,22 +23,37 @@ pub fn convert(o: &Value) -> Value {
     let protocol = o["type"].as_str().unwrap_or("vless");
     let tls = &o["tls"];
     let transport = &o["transport"];
-    let mut stream = json!({"network":"xhttp","security":"none","xhttpSettings":{"host":transport["host"],"path":transport["path"],"mode":transport["mode"]},"sockopt":{"domainStrategy":"UseIP","tcpKeepAliveIdle":60,"tcpKeepAliveInterval":15}});
-    if transport.get("extra").is_some() {
-        stream["xhttpSettings"]["extra"] = transport["extra"].clone();
+    let mut stream = json!({"network":"tcp","security":"none","sockopt":{"domainStrategy":"UseIP","tcpKeepAliveIdle":60,"tcpKeepAliveInterval":15}});
+    if protocol == "hysteria2" {
+        stream["network"] = json!("hysteria");
+        stream["hysteriaSettings"] = json!({"version":2,"auth":o["password"]});
+    } else if transport["type"] == "xhttp" {
+        stream["network"] = json!("xhttp");
+        stream["xhttpSettings"] =
+            json!({"host":transport["host"],"path":transport["path"],"mode":transport["mode"]});
+        if let Some(extra) = transport.get("extra") {
+            stream["xhttpSettings"]["extra"] = extra.clone();
+        }
     }
     if tls["reality"]["enabled"] == true {
         stream["security"] = json!("reality");
         stream["realitySettings"] = json!({"serverName":tls["server_name"],"fingerprint":tls["utls"]["fingerprint"].as_str().unwrap_or("chrome"),"password":tls["reality"]["public_key"],"shortId":tls["reality"]["short_id"]});
     } else if tls["enabled"] == true {
         stream["security"] = json!("tls");
-        let mut settings = json!({"serverName":tls["server_name"],"fingerprint":tls["utls"]["fingerprint"].as_str().unwrap_or("chrome")});
+        let mut settings = json!({"serverName":tls["server_name"]});
+        if let Some(fp) = tls["utls"]["fingerprint"].as_str() {
+            settings["fingerprint"] = json!(fp);
+        } else if transport["type"] == "xhttp" {
+            settings["fingerprint"] = json!("chrome");
+        }
         if let Some(alpn) = tls.get("alpn") {
             settings["alpn"] = alpn.clone();
         }
         stream["tlsSettings"] = settings;
     }
-    let settings = if protocol == "trojan" {
+    let settings = if protocol == "hysteria2" {
+        json!({"version":2,"address":o["server"],"port":o["server_port"]})
+    } else if protocol == "trojan" {
         json!({"servers":[{"address":o["server"],"port":o["server_port"],"password":o["password"]}]})
     } else {
         let mut user = json!({"id":o["uuid"]});
@@ -52,7 +67,12 @@ pub fn convert(o: &Value) -> Value {
         }
         json!({"vnext":[{"address":o["server"],"port":o["server_port"],"users":[user]}]})
     };
-    json!({"protocol":protocol,"settings":settings,"streamSettings":stream})
+    let xray_protocol = if protocol == "hysteria2" {
+        "hysteria"
+    } else {
+        protocol
+    };
+    json!({"protocol":xray_protocol,"settings":settings,"streamSettings":stream})
 }
 struct ConfigFile(PathBuf);
 impl Drop for ConfigFile {
@@ -77,10 +97,12 @@ pub fn config(
     let mut inbounds = Vec::new();
     let mut outbounds = Vec::new();
     let mut rules = Vec::new();
+    let mut balancers = Vec::new();
+    let mut observer = None;
     let mut ports = Vec::new();
     for server in servers
         .iter_mut()
-        .filter(|s| s.xray.is_object() && only.is_none_or(|id| s.id == id))
+        .filter(|s| (s.xray.is_object() || s.is_auto) && only.is_none_or(|id| s.id == id))
     {
         let listener =
             std::net::TcpListener::bind("127.0.0.1:0").map_err(|_| "Нет свободного порта Xray")?;
@@ -89,20 +111,49 @@ pub fn config(
         let password = uuid::Uuid::new_v4().to_string();
         let inbound = format!("local-{}", server.id);
         inbounds.push(json!({"tag":inbound,"listen":"127.0.0.1","port":port,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":user,"pass":password}],"udp":true,"ip":"127.0.0.1"}}));
-        let mut outbound = server.xray.clone();
-        outbound["tag"] = json!(server.id);
-        outbounds.push(outbound);
-        rules.push(json!({"type":"field","inboundTag":[inbound],"outboundTag":server.id}));
+        if server.is_auto {
+            if observer.is_some() {
+                return Err("Одновременно поддерживается одна группа Авто".into());
+            }
+            let group = &server.xray_group;
+            let members = group["members"]
+                .as_array()
+                .filter(|v| !v.is_empty() && v.len() <= 32)
+                .ok_or("Пустая группа Авто")?;
+            let mut tags = Vec::new();
+            for (index, member) in members.iter().enumerate() {
+                // Xray selectors match prefixes. The delimiter keeps node 1 distinct from 10.
+                let tag = format!("{}-member-{index}-", server.id);
+                let mut outbound = convert(member);
+                outbound["tag"] = json!(tag);
+                tags.push(tag);
+                outbounds.push(outbound);
+            }
+            let fallback = group["fallback"]
+                .as_u64()
+                .and_then(|i| tags.get(i as usize))
+                .unwrap_or(&tags[0]);
+            balancers.push(json!({"tag":server.id,"selector":tags,"fallbackTag":fallback,"strategy":{"type":"leastLoad","settings":group["strategy"]}}));
+            observer = Some(json!({"subjectSelector":tags,"pingConfig":group["ping"]}));
+            rules.push(json!({"type":"field","inboundTag":[inbound],"balancerTag":server.id}));
+        } else {
+            let mut outbound = server.xray.clone();
+            outbound["tag"] = json!(server.id);
+            outbounds.push(outbound);
+            rules.push(json!({"type":"field","inboundTag":[inbound],"outboundTag":server.id}));
+        }
         ports.push(port);
         server.outbound = json!({"type":"socks","tag":server.id,"server":"127.0.0.1","server_port":port,"version":"5","username":user,"password":password});
     }
     if inbounds.is_empty() {
         return Ok(None);
     }
-    Ok(Some((
-        json!({"log":{"loglevel":"warning"},"dns":{"servers":["1.1.1.1","8.8.8.8"],"queryStrategy":"UseIP"},"inbounds":inbounds,"outbounds":outbounds,"routing":{"domainStrategy":"AsIs","rules":rules}}),
-        ports,
-    )))
+    let mut conf = json!({"log":{"loglevel":"warning"},"dns":{"servers":["1.1.1.1","8.8.8.8"],"queryStrategy":"UseIP"},"inbounds":inbounds,"outbounds":outbounds,"routing":{"domainStrategy":"AsIs","rules":rules}});
+    if let Some(observer) = observer {
+        conf["burstObservatory"] = observer;
+        conf["routing"]["balancers"] = json!(balancers);
+    }
+    Ok(Some((conf, ports)))
 }
 impl Session {
     pub async fn start(
@@ -140,7 +191,7 @@ impl Session {
             .map_err(|_| "Xray не завершил проверку")?
             .map_err(|_| "Не найден Xray. Переустановите клиент.")?;
         if !output.status.success() {
-            return Err("Xray отклонил XHTTP-профиль. Обновите подписку.".into());
+            return Err("Xray отклонил профиль. Обновите подписку.".into());
         }
         let job = ProcessJob::new()?;
         let mut command = Command::new(&bin);
