@@ -13,6 +13,142 @@ use std::{
     time::Duration,
 };
 static CORE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[test]
+fn obsolete_autopilot_setting_is_removed_while_recovery_is_preserved() {
+    let preferences: crate::model::Preferences =
+        serde_json::from_value(json!({"autopilot":true,"autoReconnect":true,"mode":"tun"}))
+            .unwrap();
+    let saved = serde_json::to_value(&preferences).unwrap();
+    assert!(
+        saved.get("autopilot").is_none(),
+        "Removed feature must not survive settings migration"
+    );
+    assert_eq!(saved["autoReconnect"], true);
+    assert_eq!(saved["mode"], "tun");
+}
+#[test]
+fn fixed_origin_is_always_moscow_without_a_device_or_ip_provider() {
+    let point = crate::model::UserLocation::moscow();
+    assert_eq!(point.lat, 55.7558);
+    assert_eq!(point.lng, 37.6173);
+    assert_eq!(point.source, "fixed");
+    assert_eq!(point.label, "Москва");
+}
+#[test]
+fn refreshing_a_connected_profile_never_falls_back_to_another_country_or_auto() {
+    use crate::model::Subscription;
+    let germany = subscription::parse_link("trojan://test@de.example.com:443#Germany").unwrap();
+    let finland = subscription::parse_link("trojan://test@fi.example.com:443#Finland").unwrap();
+    let mut auto = finland.clone();
+    auto.id = "provider-auto".into();
+    auto.name = "Авто".into();
+    auto.is_auto = true;
+    let old = Subscription {
+        servers: vec![germany.clone()],
+        ..Default::default()
+    };
+    let next = Subscription {
+        servers: vec![auto, finland],
+        ..Default::default()
+    };
+    assert_eq!(
+        crate::core::refreshed_selection(Some(&old), Some(&germany.id), &next, true),
+        None
+    );
+    assert_eq!(
+        crate::core::refreshed_selection(Some(&old), Some(&germany.id), &next, false),
+        Some("provider-auto".into())
+    );
+    let mut changed = germany.clone();
+    changed.id = "new-id".into();
+    let next = Subscription {
+        servers: vec![changed.clone()],
+        ..Default::default()
+    };
+    assert_eq!(
+        crate::core::refreshed_selection(Some(&old), Some(&germany.id), &next, true),
+        Some("new-id".into())
+    );
+    let ambiguous = Subscription {
+        servers: vec![germany.clone(), changed],
+        ..Default::default()
+    };
+    let mut missing = germany.clone();
+    missing.id = "missing-id".into();
+    let old = Subscription {
+        servers: vec![missing.clone()],
+        ..Default::default()
+    };
+    assert_eq!(
+        crate::core::refreshed_selection(Some(&old), Some(&missing.id), &ambiguous, true),
+        None
+    );
+}
+#[test]
+fn write_isolated_ci_tun_fixture() {
+    if std::env::var("AQQUMA_CI_TUN_FIXTURE").as_deref() != Ok("1") {
+        return;
+    }
+    assert_eq!(
+        std::env::var("GITHUB_ACTIONS").as_deref(),
+        Ok("true"),
+        "TUN fixture is CI-only"
+    );
+    assert_eq!(std::env::var("RUNNER_OS").as_deref(), Ok("Windows"));
+    let dir = root().parent().unwrap().join(".test-data/ci-tun");
+    std::fs::create_dir_all(&dir).unwrap();
+    let peer = std::env::var("AQQUMA_CI_PEER_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let mixed = std::env::var("AQQUMA_CI_MIXED_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let api = std::env::var("AQQUMA_CI_API_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let target = std::env::var("AQQUMA_CI_TARGET_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let cert = root()
+        .parent()
+        .unwrap()
+        .join("tests/fixtures/localhost-cert.pem");
+    let key = root()
+        .parent()
+        .unwrap()
+        .join("tests/fixtures/localhost-key.pem");
+    let mut node = subscription::parse_link(
+        "trojan://ci-synthetic-password@example.com:443?sni=localhost#CI-Fixture",
+    )
+    .unwrap();
+    node.outbound["server"] = json!("127.0.0.1");
+    node.outbound["server_port"] = json!(peer);
+    node.outbound["tls"]["certificate"] = json!([std::fs::read_to_string(&cert).unwrap()]);
+    let mut config = routing::build(routing::ConfigInput {
+        servers: std::slice::from_ref(&node),
+        selected: &node.id,
+        mode: "tun",
+        routing: &Routing {
+            preset: "global".into(),
+            ..Default::default()
+        },
+        catalog: &Catalog::default(),
+        data: &dir,
+        proxy_port: mixed,
+        api_port: api,
+        secret: "ci-local-api",
+    })
+    .unwrap();
+    config["inbounds"][1]["interface_name"] = json!("AQQUMA-CI");
+    config["log"] = json!({"level":"info","timestamp":false,"disabled":false});
+    let server = json!({"log":{"level":"info","timestamp":false},"inbounds":[{"type":"trojan","tag":"ci-relay","listen":"127.0.0.1","listen_port":peer,"users":[{"password":"ci-synthetic-password"}],"tls":{"enabled":true,"certificate_path":cert,"key_path":key}}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rules":[{"ip_cidr":["198.51.100.42/32"],"action":"route","outbound":"direct","override_address":"127.0.0.1","override_port":target}],"final":"direct","auto_detect_interface":true}});
+    std::fs::write(dir.join("client.json"), config.to_string()).unwrap();
+    std::fs::write(dir.join("server.json"), server.to_string()).unwrap();
+}
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -303,61 +439,6 @@ fn combined_xray_and_singbox_forward_local_http_without_tun() {
     });
 }
 
-#[test]
-fn autopilot_ignores_stale_results_and_excludes_failed_server() {
-    let mut a = subscription::parse_link("hy2://test@vpn.example.com#Finland").unwrap();
-    a.ping = Some(40);
-    a.ping_updated_at = Some(999);
-    let mut b = subscription::parse_link("trojan://test@vpn.example.com:443#Germany").unwrap();
-    b.ping = Some(20);
-    b.ping_updated_at = Some(998);
-    let mut stale = a.clone();
-    stale.id = "stale".into();
-    stale.ping = Some(1);
-    stale.ping_updated_at = Some(1);
-    let servers = [a.clone(), b.clone(), stale];
-    assert_eq!(
-        crate::autopilot::fastest(&servers, None, 1000).unwrap().id,
-        b.id
-    );
-    assert_eq!(
-        crate::autopilot::fastest(&servers, Some(&b.id), 1000)
-            .unwrap()
-            .id,
-        a.id
-    );
-    assert!(crate::autopilot::fastest(&servers, None, 2000).is_none());
-}
-#[test]
-fn autopilot_requires_consecutive_failures_and_resets_on_success() {
-    let mut health = crate::autopilot::Health::default();
-    assert!(!health.record("a", "session1", false));
-    assert!(!health.record("a", "session1", false));
-    assert!(!health.record("a", "session1", true));
-    assert!(!health.record("a", "session1", false));
-    assert!(!health.record("a", "session1", false));
-    assert!(health.record("a", "session1", false));
-    assert!(!health.record("b", "session1", false));
-    assert!(!health.record("b", "session1", false));
-    assert!(!health.record("b", "session2", false));
-    assert!(!health.record("b", "session2", false));
-    assert!(health.record("b", "session2", false));
-    health.reset();
-    assert!(!health.record("b", "session2", false));
-}
-#[test]
-fn location_is_validated_and_ip_is_not_claimed_as_device() {
-    let loc=crate::location::parse_ip(&json!({"success":true,"latitude":55.7,"longitude":37.6,"city":"Test city","ip":"private-value-must-not-be-retained"})).unwrap();
-    assert_eq!(loc.source, "ip");
-    assert!(loc.accuracy_m.is_none());
-    assert!(!serde_json::to_string(&loc)
-        .unwrap()
-        .contains("private-value"));
-    assert!(
-        crate::location::parse_ip(&json!({"success":true,"latitude":190,"longitude":0})).is_err()
-    );
-    assert!(crate::location::parse_ip(&json!({"success":false})).is_err());
-}
 #[test]
 fn four_sound_pairs_are_valid_distinct_pcm() {
     let mut hashes = std::collections::HashSet::new();

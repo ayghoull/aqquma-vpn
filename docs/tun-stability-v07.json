@@ -1,0 +1,96 @@
+{
+  "passed": true,
+  "fixture": "synthetic Trojan TLS relay + request-token HTTPS target",
+  "scope": "raw production TUN configuration cycles; app cancel/recovery covered separately",
+  "cycles": [
+    {
+      "cycle": 1,
+      "requestTokenDelivered": true,
+      "correlatedTunConnection": true,
+      "baselineRestored": true,
+      "elapsedMs": 3357
+    },
+    {
+      "cycle": 2,
+      "requestTokenDelivered": true,
+      "correlatedTunConnection": true,
+      "baselineRestored": true,
+      "elapsedMs": 2451
+    },
+    {
+      "cycle": 3,
+      "requestTokenDelivered": true,
+      "correlatedTunConnection": true,
+      "baselineRestored": true,
+      "elapsedMs": 2479
+    },
+    {
+      "cycle": 4,
+      "requestTokenDelivered": true,
+      "correlatedTunConnection": true,
+      "baselineRestored": true,
+      "elapsedMs": 2561
+    },
+    {
+      "cycle": 5,
+      "requestTokenDelivered": true,
+      "correlatedTunConnection": true,
+      "baselineRestored": true,
+      "elapsedMs": 2518
+    },
+    {
+      "cycle": 6,
+      "requestTokenDelivered": true,
+      "correlatedTunConnection": true,
+      "baselineRestored": true,
+      "elapsedMs": 2446
+    },
+    {
+      "cycle": 7,
+      "requestTokenDelivered": true,
+      "correlatedTunConnection": true,
+      "baselineRestored": true,
+      "elapsedMs": 2482
+    },
+    {
+      "cycle": 8,
+      "requestTokenDelivered": true,
+      "correlatedTunConnection": true,
+      "baselineRestored": true,
+      "elapsedMs": 2447
+    },
+    {
+      "cycle": 9,
+      "requestTokenDelivered": true,
+      "correlatedTunConnection": true,
+      "baselineRestored": true,
+      "elapsedMs": 2537
+    },
+    {
+      "cycle": 10,
+      "requestTokenDelivered": true,
+      "correlatedTunConnection": true,
+      "baselineRestored": true,
+      "elapsedMs": 2435
+    },
+    {
+      "cycle": 11,
+      "requestTokenDelivered": true,
+      "correlatedTunConnection": true,
+      "baselineRestored": true,
+      "elapsedMs": 2458
+    },
+    {
+      "cycle": 12,
+      "requestTokenDelivered": true,
+      "correlatedTunConnection": true,
+      "baselineRestored": true,
+      "elapsedMs": 2459
+    }
+  ],
+  "crashes": 3,
+  "tunInboundObserved": true,
+  "baselineRestored": true,
+  "tunLaunched": true,
+  "userMachine": false
+}

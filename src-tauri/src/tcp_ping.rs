@@ -97,6 +97,9 @@ pub async fn measure(server: &Server) -> Measurement {
         return summarize(vec![], 3, "tcp");
     };
     let addresses: Vec<_> = addresses.collect();
+    if server.provider_json && !crate::subscription::public_endpoints(&addresses) {
+        return summarize(vec![], 3, "tcp");
+    }
     let mut values = vec![];
     for i in 0..3 {
         if let Some(value) = handshake(&addresses).await {

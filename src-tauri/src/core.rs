@@ -9,7 +9,10 @@ use std::{
     collections::VecDeque,
     path::PathBuf,
     process::Stdio,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
@@ -30,6 +33,10 @@ pub struct Engine {
     pub connected_at: Option<u64>,
     pub error: Option<String>,
     pub user_location: Option<UserLocation>,
+    pub subscription_generation: u64,
+    pub connection_generation: u64,
+    pub connection_intent: Arc<AtomicU64>,
+    pub session_intent: u64,
     child: Option<Child>,
     job: Option<ProcessJob>,
     api_port: u16,
@@ -74,7 +81,11 @@ impl Engine {
             selected,
             connected_at: None,
             error: None,
-            user_location: None,
+            user_location: Some(UserLocation::moscow()),
+            subscription_generation: 0,
+            connection_generation: 0,
+            connection_intent: Arc::new(AtomicU64::new(0)),
+            session_intent: 0,
             child: None,
             job: None,
             api_port: 0,
@@ -121,15 +132,7 @@ impl Engine {
             verified: self.verified,
             connection_warning: self.connection_warning.clone(),
             user_location: self.user_location.clone(),
-            fastest_id: if self.prefs.autopilot {
-                self.secret
-                    .subscription
-                    .as_ref()
-                    .and_then(|s| crate::autopilot::fastest(&s.servers, None, now()))
-                    .map(|s| s.id.clone())
-            } else {
-                None
-            },
+            connection_generation: self.connection_generation,
             logs: self.logs.iter().cloned().collect(),
         }
     }
@@ -234,6 +237,9 @@ impl Engine {
         if self.child.is_some() {
             self.stop().await?;
         }
+        if self.command_cancelled() {
+            return Ok(());
+        }
         self.error = None;
         self.retry_at = None;
         if self.prefs.mode == "tun" && !platform::is_admin() {
@@ -259,8 +265,18 @@ impl Engine {
             .ok_or("Сервер не найден")?;
         self.selected = Some(server.id.clone());
         self.status = "connecting".into();
+        self.connection_generation = self.connection_generation.wrapping_add(1);
         self.emit();
-        let result = self.start_inner(shared).await;
+        let intent = self.connection_intent.clone();
+        let expected = self.session_intent;
+        let result = tokio::select! {biased;
+            _=crate::health::cancelled(intent,expected)=>Err("Подключение отменено".to_string()),
+            result=self.start_inner(shared)=>result,
+        };
+        if self.command_cancelled() {
+            let _ = self.stop().await;
+            return Ok(());
+        }
         if let Err(e) = &result {
             let _ = self.stop().await;
             self.error = Some(e.clone());
@@ -278,7 +294,16 @@ impl Engine {
         }
         self.api_secret = uuid::Uuid::new_v4().to_string();
         let data = self.dir.join("geodata");
-        let mut servers = self.secret.subscription.as_ref().unwrap().servers.clone();
+        let mut servers = self
+            .secret
+            .subscription
+            .as_ref()
+            .unwrap()
+            .servers
+            .iter()
+            .filter(|server| Some(&server.id) == self.selected.as_ref())
+            .cloned()
+            .collect::<Vec<_>>();
         self.hybrid =
             crate::hybrid::Session::start(&self.dir, &mut servers, self.selected.as_deref())
                 .await?;
@@ -307,6 +332,7 @@ impl Engine {
         let check = tokio::time::timeout(
             Duration::from_secs(10),
             hidden(&mut Command::new(&bin))
+                .kill_on_drop(true)
                 .args(["check", "-c"])
                 .arg(&path)
                 .output(),
@@ -347,7 +373,8 @@ impl Engine {
         self.child = Some(child);
         let client = api_client()?;
         let mut ready = false;
-        for _ in 0..100 {
+        let readiness_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < readiness_deadline {
             if self
                 .child
                 .as_mut()
@@ -360,6 +387,7 @@ impl Engine {
             }
             if client
                 .get(format!("http://127.0.0.1:{}/version", self.api_port))
+                .timeout(Duration::from_millis(200))
                 .bearer_auth(&self.api_secret)
                 .send()
                 .await
@@ -394,6 +422,7 @@ impl Engine {
             if engine.status != "connected"
                 || engine.api_secret != probe_secret
                 || engine.selected.as_deref() != Some(&probe_id)
+                || engine.command_cancelled()
             {
                 return;
             }
@@ -429,7 +458,7 @@ impl Engine {
         self.reconnect_attempts = 0;
     }
     fn queue_reconnect(&mut self, reason: &str) {
-        if !self.prefs.auto_reconnect && !self.prefs.autopilot {
+        if !self.prefs.auto_reconnect {
             return;
         }
         if let Some(delay) = reconnect_delay(self.reconnect_attempts) {
@@ -452,38 +481,34 @@ impl Engine {
     pub async fn tick(&mut self, shared: Shared) {
         let gap = self.last_tick.elapsed();
         self.last_tick = Instant::now();
+        if self.command_cancelled() {
+            if self.retry_at.is_some() {
+                self.cancel_reconnect();
+                self.status = "disconnected".into();
+                self.connection_warning = None;
+                self.emit();
+            }
+            return;
+        }
         if let Some(retry_at) = self.retry_at {
-            if !self.prefs.auto_reconnect && !self.prefs.autopilot {
+            if !self.prefs.auto_reconnect {
                 self.cancel_reconnect();
                 self.status = "disconnected".into();
                 self.connection_warning = None;
                 self.emit();
                 return;
             }
-            if Instant::now() < retry_at {
-                return;
-            }
-            self.retry_at = None;
-            if let Some(id) = self.selected.clone() {
-                let attempt = self.reconnect_attempts + 1;
-                let result = self.connect(&id, shared).await;
-                self.reconnect_attempts = attempt;
-                if let Err(error) = result {
-                    self.status = "error".into();
-                    self.error = Some(error);
-                    self.emit();
-                    self.queue_reconnect("Повторная попытка подключения");
-                }
-            }
+            let _ = retry_at;
+            let _ = shared;
             return;
         }
         if self.status != "connected" {
             return;
         }
-        if self.healthy_since.elapsed() > Duration::from_secs(60) {
+        if self.verified && self.healthy_since.elapsed() > Duration::from_secs(60) {
             self.reconnect_attempts = 0;
         }
-        if gap > Duration::from_secs(30) && (self.prefs.auto_reconnect || self.prefs.autopilot) {
+        if gap > Duration::from_secs(30) && self.prefs.auto_reconnect {
             let attempts = self.reconnect_attempts;
             let stopped = self.stop().await.is_ok();
             self.reconnect_attempts = attempts;
@@ -504,23 +529,9 @@ impl Engine {
                 .map(|c| c.try_wait().map_or(true, |s| s.is_some()))
                 .unwrap_or(true);
         if expired || exited {
-            let fallback = if exited && !expired && self.prefs.autopilot {
-                self.secret
-                    .subscription
-                    .as_ref()
-                    .and_then(|s| {
-                        crate::autopilot::fastest(&s.servers, self.selected.as_deref(), now())
-                    })
-                    .map(|s| s.id.clone())
-            } else {
-                None
-            };
             let attempts = self.reconnect_attempts;
             let stopped = self.stop().await.is_ok();
             self.reconnect_attempts = attempts;
-            if let Some(id) = fallback {
-                self.selected = Some(id);
-            }
             self.status = "error".into();
             self.error = Some(
                 if expired {
@@ -543,6 +554,56 @@ impl Engine {
         self.up_speed = self.traffic.up_speed.load(Ordering::Relaxed);
         let _=self.app.emit("vpn-metrics",serde_json::json!({"downloadSpeed":self.down_speed,"uploadSpeed":self.up_speed,"downloadTotal":self.down,"uploadTotal":self.up}));
     }
+    pub fn command_cancelled(&self) -> bool {
+        self.connection_intent.load(Ordering::Acquire) != self.session_intent
+    }
+    pub fn retry_due(&self) -> bool {
+        self.prefs.auto_reconnect
+            && !self.command_cancelled()
+            && self.retry_at.is_some_and(|at| Instant::now() >= at)
+    }
+    pub fn defer_retry(&mut self) {
+        if self.retry_due() {
+            self.retry_at = Some(Instant::now() + Duration::from_secs(5));
+            self.waiting_for_network();
+        }
+    }
+    pub async fn retry_selected(&mut self, shared: Shared) {
+        if !self.retry_due() {
+            return;
+        }
+        self.retry_at = None;
+        if let Some(id) = self.selected.clone() {
+            let attempt = self.reconnect_attempts.saturating_add(1);
+            let result = self.connect(&id, shared).await;
+            if self.command_cancelled() {
+                return;
+            }
+            self.reconnect_attempts = attempt;
+            if let Err(error) = result {
+                self.status = "error".into();
+                self.error = Some(error);
+                self.emit();
+                self.queue_reconnect("Повторная попытка подключения");
+            }
+        }
+    }
+    pub fn waiting_for_network(&mut self) {
+        self.connection_warning = Some("Сеть временно недоступна. Ожидаем восстановления.".into());
+        self.emit();
+    }
+    pub fn selected_removed(&mut self) {
+        self.connection_warning =
+            Some("Выбранный сервер исчез из подписки. Выберите другую локацию.".into());
+        self.emit();
+    }
+    pub async fn restart_selected(&mut self) {
+        let attempts = self.reconnect_attempts;
+        if self.stop().await.is_ok() {
+            self.reconnect_attempts = attempts;
+            self.queue_reconnect("Выход не восстановился: повторяем выбранное подключение");
+        }
+    }
     pub fn api_info(&self) -> Option<(u16, String)> {
         if self.status == "connected" {
             Some((self.api_port, self.api_secret.clone()))
@@ -561,7 +622,7 @@ impl Engine {
             } else if confirmed_failure {
                 self.verified = false;
                 self.connection_warning =
-                    Some("Автопилот: сервер не отвечает, проверяем запасные маршруты.".into());
+                    Some("Выход через выбранный сервер временно недоступен.".into());
             }
         }
         self.emit();
@@ -592,6 +653,37 @@ pub fn reconnect_delay(attempts: u8) -> Option<Duration> {
     [3, 8, 20]
         .get(attempts as usize)
         .map(|s| Duration::from_secs(*s))
+}
+pub fn refreshed_selection(
+    old: Option<&Subscription>,
+    selected: Option<&str>,
+    next: &Subscription,
+    connected: bool,
+) -> Option<String> {
+    selected
+        .and_then(|id| next.servers.iter().find(|s| s.id == id))
+        .map(|s| s.id.clone())
+        .or_else(|| {
+            let previous = old?
+                .servers
+                .iter()
+                .find(|s| Some(s.id.as_str()) == selected)?;
+            let mut found = next.servers.iter().filter(|s| {
+                s.name == previous.name
+                    && s.protocol == previous.protocol
+                    && s.country == previous.country
+                    && s.city == previous.city
+            });
+            let first = found.next()?;
+            found.next().is_none().then(|| first.id.clone())
+        })
+        .or_else(|| {
+            if connected {
+                None
+            } else {
+                next.servers.first().map(|s| s.id.clone())
+            }
+        })
 }
 fn free_port() -> Result<u16, String> {
     std::net::TcpListener::bind(("127.0.0.1", 0))

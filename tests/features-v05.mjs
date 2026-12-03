@@ -10,8 +10,6 @@ const browser = await chromium.launch({
 });
 const context = await browser.newContext({
   viewport: { width: 1400, height: 940 },
-  geolocation: { latitude: 55.75, longitude: 37.62, accuracy: 120 },
-  permissions: ["geolocation"],
 });
 await context.addInitScript(() => {
   window.__soundPreviews = [];
@@ -43,15 +41,13 @@ try {
     });
   assert.ok(Math.abs(mode.textCenter - mode.buttonCenter) < 3);
   checks.push("Proxy/TUN text vertically centered");
-  await page.getByRole("checkbox", { name: "Автопилот", exact: true }).click();
   assert.equal(
     await page
       .getByRole("checkbox", { name: "Автопилот", exact: true })
-      .getAttribute("aria-checked"),
-    "true",
+      .count(),
+    0,
   );
-  await page.getByRole("checkbox", { name: "Автопилот", exact: true }).click();
-  checks.push("Autopilot checkbox saves preference without connecting");
+  checks.push("Global autopilot removed");
   await page
     .getByRole("button", { name: "Маршрутизация", exact: true })
     .click();
@@ -128,14 +124,19 @@ try {
   );
   checks.push("Four sound pairs, previews and mute");
   await page.getByRole("tab", { name: "Подключение", exact: true }).click();
-  await page.getByRole("button", { name: "Определить местоположение" }).click();
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Определить местоположение" })
+      .count(),
+    0,
+  );
   await page.getByRole("button", { name: "Главная", exact: true }).click();
-  await page.waitForFunction(
-    () =>
-      document.querySelector(".globe-view")?.dataset.userLocation === "device",
+  assert.equal(
+    await page.locator(".globe-view").getAttribute("data-origin"),
+    "moscow",
   );
   assert.equal(await page.locator(".user-pin").textContent(), "Вы");
-  checks.push("User point comes from device geolocation fixture");
+  checks.push("User point is fixed to Moscow without geolocation");
   await page
     .getByRole("button", { name: "Подключить VPN", exact: true })
     .click();
@@ -164,7 +165,7 @@ try {
     checks,
     networkChanges: false,
     tunLaunched: false,
-    geolocation: "Playwright fixture, not actual user location",
+    geolocation: "Disabled; fixed Moscow origin",
   };
   await fs.writeFile(
     path.join(output, "AQQUMA-v05-feature-check.json"),

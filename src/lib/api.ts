@@ -13,7 +13,6 @@ export const empty: Snapshot = {
     closeToTray: true,
     reduceMotion: false,
     autoReconnect: true,
-    autopilot: false,
     autoCheckUpdates: true,
     autoUpdate: false,
     soundProfile: "air",
@@ -34,8 +33,15 @@ export const empty: Snapshot = {
   error: null,
   verified: false,
   connectionWarning: null,
-  userLocation: null,
-  fastestId: null,
+  userLocation: {
+    lat: 55.7558,
+    lng: 37.6173,
+    label: "Москва",
+    source: "fixed",
+    accuracyM: null,
+    updatedAt: 0,
+  },
+  connectionGeneration: 0,
   logs: [],
 };
 export async function call<T = Snapshot>(

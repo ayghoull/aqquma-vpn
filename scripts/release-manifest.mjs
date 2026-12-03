@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 const repository = process.env.GITHUB_REPOSITORY || process.argv[2];
 if (
   !repository ||
@@ -14,7 +15,10 @@ if (
   process.env.GITHUB_REF_NAME !== `v${version}`
 )
   throw Error("Tag and application version differ");
-const nsis = "src-tauri/target/release/bundle/nsis";
+const nsis = path.join(
+  process.env.CARGO_TARGET_DIR || "src-tauri/target",
+  "release/bundle/nsis",
+);
 const installer = (await fs.readdir(nsis)).find(
   (n) => n.endsWith("-setup.exe") && n.includes(`_${version}_`),
 );
@@ -33,6 +37,17 @@ await fs.writeFile(
   `${createHash("sha256").update(bytes).digest("hex")}  ${name}\n`,
 );
 const portableName = `AQQUMA-VPN-${version}-Portable.zip`;
+const sourceName = `AQQUMA-VPN-${version}-Source.zip`;
+execFileSync(
+  "git",
+  ["archive", "--format=zip", "--output", path.join(out, sourceName), "HEAD"],
+  { stdio: "inherit" },
+);
+const source = await fs.readFile(path.join(out, sourceName));
+await fs.appendFile(
+  path.join(out, "SHA256SUMS.txt"),
+  `${createHash("sha256").update(source).digest("hex")}  ${sourceName}\n`,
+);
 try {
   const portable = await fs.readFile(path.join(out, portableName));
   await fs.appendFile(

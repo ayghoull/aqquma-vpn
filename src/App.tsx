@@ -29,8 +29,6 @@ import {
   Terminal,
   Trash2,
   Volume2,
-  MapPin,
-  Zap,
   X,
 } from "lucide-react";
 import {
@@ -42,7 +40,6 @@ import {
   native,
 } from "./lib/api";
 import { useVPN } from "./lib/useVPN";
-import { useLocation } from "./lib/useLocation";
 import type { CustomRule, Preferences, Server, Snapshot } from "./lib/types";
 import { accents, Dialog, Flag, Select, Toggle } from "./components/Controls";
 
@@ -84,7 +81,8 @@ const countryNames: Record<string, string> = {
   FR: "Франция",
   SE: "Швеция",
 };
-const serverTitle = (s: Server) => countryNames[s.country] || s.name;
+const serverTitle = (s: Server) =>
+  s.isAuto ? s.name : countryNames[s.country] || s.name;
 const navigation = [
   { page: "home" as const, label: "Главная", icon: House },
   { page: "routing" as const, label: "Маршрутизация", icon: Route },
@@ -137,19 +135,17 @@ function ServerList({
   selected,
   busy,
   onSelect,
-  fastest,
 }: {
   servers: Server[];
   selected: string | null;
   busy: boolean;
   onSelect: (id: string) => void;
-  fastest: string | null;
 }) {
   return (
     <div className="server-list">
       {servers.map((s) => (
         <div
-          className={`server-row ${selected === s.id ? "is-selected" : ""} ${fastest === s.id ? "is-fastest" : ""}`}
+          className={`server-row ${selected === s.id ? "is-selected" : ""}`}
           key={s.id}
         >
           <button
@@ -160,18 +156,7 @@ function ServerList({
           >
             <Flag country={s.country} />
             <span className="server-info">
-              <strong>
-                {serverTitle(s)}
-                {fastest === s.id && (
-                  <span
-                    className="fastest-mark"
-                    title="Самый быстрый сервер"
-                    aria-label="Самый быстрый сервер"
-                  >
-                    <Zap size={17} />
-                  </span>
-                )}
-              </strong>
+              <strong>{serverTitle(s)}</strong>
               <small className="server-city">{s.city}</small>
               <small
                 className="server-protocol"
@@ -196,7 +181,7 @@ function ServerList({
                 <i />
               </span>
               <span>
-                {s.ping === null ? "—" : s.ping}
+                {s.ping === null ? "n/a" : s.ping}
                 <small>{s.ping === null ? "" : " мс"}</small>
               </span>
             </span>
@@ -238,12 +223,6 @@ function MainApp() {
   const [measuring, setMeasuring] = useState(false);
   const [admin, setAdmin] = useState(false);
   const [nativePreview, setNativePreview] = useState<boolean | null>(null);
-  const { locating, refresh: refreshLocation } = useLocation(
-    native && nativePreview === false,
-    state,
-    setState,
-    notify,
-  );
   const [modal, setModal] = useState<"subscription" | "forget" | "help" | null>(
     null,
   );
@@ -399,9 +378,8 @@ function MainApp() {
     }
     setImporting(true);
     try {
-      const snapshot = await call("import_subscription", { url: valid });
-      setState(snapshot);
-      setSelected(snapshot.selectedId);
+      const snapshot = await run("import_subscription", { url: valid });
+      if (!snapshot) return;
       setDemo(false);
       setModal(null);
       setURL("");
@@ -414,15 +392,29 @@ function MainApp() {
   }
   async function measure() {
     if (demo) {
-      notify("В демонстрации пинг не измеряется.", false);
       return;
     }
     if (measuring) return;
     setMeasuring(true);
     try {
-      setState(await call("measure_servers"));
-    } catch (e) {
-      notify(String(e));
+      // Measurements arrive as ordered state events; ignore a potentially
+      // delayed IPC snapshot from an older subscription/session.
+      await call("measure_servers");
+    } catch {
+      setState((s) => ({
+        ...s,
+        subscription: s.subscription
+          ? {
+              ...s.subscription,
+              servers: s.subscription.servers.map((server) => ({
+                ...server,
+                ping: null,
+                pingQuality: "bad",
+                pingUpdatedAt: Math.floor(Date.now() / 1000),
+              })),
+            }
+          : null,
+      }));
     } finally {
       setMeasuring(false);
     }
@@ -581,26 +573,6 @@ function MainApp() {
                   <span>Обновить</span>
                 </button>
               </div>
-              <button
-                className="server-autopilot"
-                role="checkbox"
-                aria-label="Автопилот"
-                aria-checked={state.preferences.autopilot}
-                disabled={working}
-                onClick={() =>
-                  save({ autopilot: !state.preferences.autopilot })
-                }
-              >
-                <span>
-                  <Zap size={18} />
-                  Автопилот
-                </span>
-                <span
-                  className={`autopilot-check ${state.preferences.autopilot ? "checked" : ""}`}
-                >
-                  {state.preferences.autopilot && <Check size={15} />}
-                </span>
-              </button>
               <div className="server-scroll">
                 {servers.length ? (
                   <>
@@ -609,9 +581,6 @@ function MainApp() {
                       selected={current?.id ?? null}
                       busy={working}
                       onSelect={select}
-                      fastest={
-                        state.preferences.autopilot ? state.fastestId : null
-                      }
                     />
                     {!visibleServers.length && (
                       <p className="empty-hint">Ничего не найдено</p>
@@ -653,7 +622,7 @@ function MainApp() {
               </button>
               <div className="sidebar-footer">
                 <button onClick={() => setModal("help")}>Помощь</button>
-                <span>Desktop 0.6.0</span>
+                <span>Desktop 0.7.0</span>
               </div>
             </aside>
           )}
@@ -695,7 +664,7 @@ function MainApp() {
                         }
                       >
                         <Globe
-                          userLocation={state.userLocation}
+                          sessionKey={state.connectionGeneration}
                           servers={servers}
                           selected={current?.id ?? null}
                           phase={phase}
@@ -1055,42 +1024,7 @@ function MainApp() {
                             </button>
                           </div>
                         </section>
-                        <section
-                          className="settings-section geo-setting"
-                          data-settings-group="connection"
-                        >
-                          <h2>Моя точка</h2>
-                          <div className="setting-row">
-                            <div>
-                              <strong>
-                                {state.userLocation?.source === "device"
-                                  ? "Геолокация устройства"
-                                  : state.userLocation?.label ||
-                                    "Местоположение не определено"}
-                              </strong>
-                              <p>
-                                {state.userLocation?.source === "ip"
-                                  ? "Приблизительно по IP, до подключения VPN"
-                                  : state.userLocation?.accuracyM
-                                    ? `Точность около ${Math.round(state.userLocation.accuracyM)} м`
-                                    : "Используется геолокация Windows или адрес IP"}
-                              </p>
-                            </div>
-                            <button
-                              className="text-button"
-                              aria-label="Определить местоположение"
-                              disabled={locating}
-                              onClick={() => refreshLocation(false)}
-                            >
-                              {locating ? (
-                                <Loader2 className="spin" size={18} />
-                              ) : (
-                                <MapPin size={18} />
-                              )}{" "}
-                              {locating ? "Определяем…" : "Обновить"}
-                            </button>
-                          </div>
-                        </section>
+
                         <section
                           className="settings-section"
                           data-settings-group="application"
@@ -1132,7 +1066,7 @@ function MainApp() {
                       <div className="about-line">
                         <Brand />
                         <span>
-                          Desktop 0.6.0
+                          Desktop 0.7.0
                           <br />
                           sing-box 1.14.6 · Xray 26.11.9
                         </span>
@@ -1198,7 +1132,7 @@ function MainApp() {
                           : "Подключить VPN"
                   }
                   disabled={
-                    operationBusy ||
+                    (operationBusy && !connecting) ||
                     importing ||
                     state.status === "disconnecting"
                   }
