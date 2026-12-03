@@ -265,8 +265,8 @@ impl Engine {
             .ok_or("Сервер не найден")?;
         self.selected = Some(server.id.clone());
         self.status = "connecting".into();
-        self.emit();
         self.connection_generation = self.connection_generation.wrapping_add(1);
+        self.emit();
         let intent = self.connection_intent.clone();
         let expected = self.session_intent;
         let result = tokio::select! {biased;
