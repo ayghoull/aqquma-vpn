@@ -3,15 +3,26 @@ use crate::{
     model::Server,
     platform::ProcessJob,
     routing::{self, Catalog},
+    tcp_ping::{self, Measurement},
 };
 use futures_util::{stream, StreamExt};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
+    future::Future,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 use tokio::process::{Child, Command};
+use tokio::time::{self, Instant};
+
+const TCP_CONCURRENCY: usize = 12;
+const PROXY_CONCURRENCY: usize = 3;
+const BATCH_BUDGET: Duration = Duration::from_secs(45);
+const PROXY_START_BUDGET: Duration = Duration::from_secs(10);
+const PROXY_SAMPLE_BUDGET: Duration = Duration::from_secs(16);
+const GENERATION_POLL: Duration = Duration::from_millis(250);
 
 struct TemporaryConfig(PathBuf);
 impl Drop for TemporaryConfig {
@@ -82,9 +93,9 @@ impl ProbeSession {
             std::process::id(),
             uuid::Uuid::new_v4()
         ));
-        std::fs::write(&path, c.to_string())
-            .map_err(|_| "Не удалось записать конфигурацию проверки")?;
         let guard = TemporaryConfig(path);
+        std::fs::write(&guard.0, c.to_string())
+            .map_err(|_| "Не удалось записать конфигурацию проверки")?;
         let mut command = Command::new(binary);
         command
             .args(["run", "-c"])
@@ -139,101 +150,359 @@ impl ProbeSession {
         Ok(session)
     }
 }
-pub async fn measure(shared: Shared, automatic: bool) -> Result<(), String> {
-    let (servers, dir, binary) = {
+pub async fn measure(shared: Shared) -> Result<(), String> {
+    let (servers, dir, generation) = {
         let e = shared.lock().await;
         if e.app.config().identifier.ends_with(".preview") {
             return Err("Preview не проверяет реальные VPN-серверы".into());
         }
+        let Some(sub) = &e.secret.subscription else {
+            return Ok(());
+        };
         (
-            e.secret
-                .subscription
-                .as_ref()
-                .map(|s| s.servers.clone())
-                .filter(|s| !s.is_empty())
-                .ok_or("Нет серверов для измерения")?,
+            sub.servers.clone(),
             e.dir.clone(),
-            core::Engine::binary(),
+            e.subscription_generation,
         )
     };
-    // Hysteria2 is QUIC/UDP. Keep its authenticated proxy check separate from
-    // TCP handshakes so a closed TCP listener never marks working QUIC as dead.
-    let quic: Vec<_> = servers
-        .iter()
-        .filter(|s| s.outbound["type"] == "hysteria2")
-        .cloned()
-        .collect();
-    let session = if quic.is_empty() {
-        None
-    } else {
-        Some(ProbeSession::start(&binary, &dir, &quic).await?)
-    };
-    let quic_api = session.as_ref().map(|s| (s.port, s.secret.clone()));
+    let binary = core::Engine::binary();
     let count = servers.len();
-    let client = core::api_client()?;
-    let mut pending = stream::iter(servers)
-        .map(|s| {
-            let client = client.clone();
-            let quic_api = quic_api.clone();
-            async move {
-                let mut result = crate::tcp_ping::measure(&s).await;
-                if s.outbound["type"] == "hysteria2" {
-                    let mut values = vec![];
-                    if let Some((port, secret)) = quic_api {
-                        for _ in 0..3 {
-                            if let Ok(value) = core::probe(&client, port, &secret, &s.id).await {
-                                values.push(value);
-                            }
-                        }
-                    }
-                    // Prefer the requested TCP latency where a TCP listener exists,
-                    // but never confuse it with Hysteria2 authentication/availability.
-                    if result.ping.is_none() || values.is_empty() {
-                        result = crate::tcp_ping::summarize(values, 3, "quic");
-                    } else {
-                        result.failures =
-                            result.failures.max(3u8.saturating_sub(values.len() as u8));
-                    }
-                }
-                (s.id, result)
-            }
-        })
-        .buffer_unordered(12);
     let mut complete = 0;
-    while let Some((id, measurement)) = pending.next().await {
-        let mut e = shared.lock().await;
-        if automatic && !e.prefs.autopilot {
-            break;
-        }
-        if let Some(server) = e
-            .secret
-            .subscription
-            .as_mut()
-            .and_then(|s| s.servers.iter_mut().find(|s| s.id == id))
-        {
-            measurement.apply(server);
-        }
+    let work = measure_profiles(servers, &dir, &binary, BATCH_BUDGET, |id, measurement| {
         complete += 1;
-        if complete % 6 == 0 || complete == count {
-            e.emit();
+        let complete = complete;
+        let shared = shared.clone();
+        async move {
+            let mut e = shared.lock().await;
+            if e.subscription_generation != generation {
+                return false;
+            }
+            if let Some(server) = e
+                .secret
+                .subscription
+                .as_mut()
+                .and_then(|s| s.servers.iter_mut().find(|s| s.id == id))
+            {
+                measurement.apply(server);
+            }
+            if complete == 1 || complete % 6 == 0 || complete == count {
+                e.emit();
+            }
+            true
         }
-    }
+    });
+    run_while_current(
+        generation,
+        || async { shared.lock().await.subscription_generation },
+        work,
+    )
+    .await;
     Ok(())
 }
-pub async fn candidate(shared: Shared, server: &Server) -> Result<u64, String> {
-    let (dir, binary) = {
-        let e = shared.lock().await;
-        if e.app.config().identifier.ends_with(".preview") {
-            return Err("Preview не проверяет серверы".into());
+
+async fn run_while_current<F, G, W>(generation: u64, mut read_generation: F, work: W)
+where
+    F: FnMut() -> G,
+    G: Future<Output = u64>,
+    W: Future<Output = ()>,
+{
+    let changed = async {
+        while read_generation().await == generation {
+            time::sleep(GENERATION_POLL).await;
         }
-        (e.dir.clone(), core::Engine::binary())
     };
-    let session = ProbeSession::start(&binary, &dir, std::slice::from_ref(server)).await?;
-    core::probe(
-        &core::api_client()?,
+    tokio::select! {
+        biased;
+        _ = changed => {}
+        _ = work => {}
+    }
+}
+
+async fn proxy_samples(
+    client: &reqwest::Client,
+    port: u16,
+    secret: &str,
+    id: &str,
+    kind: &'static str,
+    budget: Duration,
+) -> Measurement {
+    let deadline = Instant::now() + budget;
+    let mut values = Vec::with_capacity(3);
+    for _ in 0..3 {
+        match time::timeout_at(deadline, core::probe(client, port, secret, id)).await {
+            Ok(Ok(value)) => values.push(value),
+            Ok(Err(_)) => {}
+            Err(_) => break,
+        }
+    }
+    tcp_ping::summarize(values, 3, kind)
+}
+
+fn measurement_kind(server: &Server) -> &'static str {
+    if server.is_auto {
+        "proxy"
+    } else if server.outbound["type"] == "hysteria2" {
+        "quic"
+    } else {
+        "tcp"
+    }
+}
+
+async fn proxy_measurement(
+    server: &Server,
+    kind: &'static str,
+    dir: &Path,
+    binary: &Path,
+    client: Option<&reqwest::Client>,
+) -> Measurement {
+    let Some(client) = client else {
+        return tcp_ping::summarize(vec![], 3, kind);
+    };
+    let Ok(Ok(session)) = time::timeout(
+        PROXY_START_BUDGET,
+        ProbeSession::start(binary, dir, std::slice::from_ref(server)),
+    )
+    .await
+    else {
+        return tcp_ping::summarize(vec![], 3, kind);
+    };
+    proxy_samples(
+        client,
         session.port,
         &session.secret,
         &server.id,
+        kind,
+        PROXY_SAMPLE_BUDGET,
     )
     .await
+}
+
+async fn measure_profiles<F, G>(
+    servers: Vec<Server>,
+    dir: &Path,
+    binary: &Path,
+    budget: Duration,
+    mut publish: F,
+) where
+    F: FnMut(String, Measurement) -> G,
+    G: Future<Output = bool>,
+{
+    let mut unfinished: HashMap<_, _> = servers
+        .iter()
+        .map(|server| (server.id.clone(), measurement_kind(server)))
+        .collect();
+    let (tcp, proxied): (Vec<_>, Vec<_>) = servers
+        .into_iter()
+        .partition(|server| measurement_kind(server) == "tcp");
+    let client = core::api_client().ok();
+    {
+        let tcp = stream::iter(tcp)
+            .map(|server| async move {
+                let result = tcp_ping::measure(&server).await;
+                (server.id, result)
+            })
+            .buffer_unordered(TCP_CONCURRENCY);
+        let proxy = stream::iter(proxied)
+            .map(|server| {
+                let client = client.as_ref();
+                async move {
+                    let kind = measurement_kind(&server);
+                    let result = proxy_measurement(&server, kind, dir, binary, client).await;
+                    (server.id, result)
+                }
+            })
+            .buffer_unordered(PROXY_CONCURRENCY);
+        let mut pending = stream::select(tcp, proxy);
+        let deadline = time::sleep(budget);
+        tokio::pin!(deadline);
+        loop {
+            let result = tokio::select! {
+                biased;
+                _ = &mut deadline => break,
+                result = pending.next() => result,
+            };
+            let Some((id, measurement)) = result else {
+                break;
+            };
+            unfinished.remove(&id);
+            if !publish(id, measurement).await {
+                return;
+            }
+        }
+    }
+    for (id, kind) in unfinished {
+        if !publish(id, tcp_ping::summarize(vec![], 3, kind)).await {
+            return;
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        collections::HashMap,
+        future,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    use tokio::net::TcpListener;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("aqquma-probe-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn broken_quic_launcher_leaves_tcp_available() {
+        let dir = Scratch::new();
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let quic_tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = loopback_profile("trojan", &tcp_listener);
+        let mut quic = loopback_profile("hy2", &quic_tcp_listener);
+        quic.ping = Some(25);
+        let mut results = HashMap::new();
+
+        measure_profiles(
+            vec![quic.clone(), tcp.clone()],
+            &dir.0,
+            &dir.0.join("missing-core"),
+            Duration::from_secs(3),
+            |id, measurement| {
+                results.insert(id, measurement);
+                future::ready(true)
+            },
+        )
+        .await;
+
+        assert!(results[&tcp.id].ping.is_some());
+        assert_eq!(results[&tcp.id].kind, "tcp");
+        assert_eq!(results[&tcp.id].failures, 0);
+        results[&quic.id].apply(&mut quic);
+        assert_eq!(quic.ping, None);
+        assert_eq!(quic.ping_failures, 3);
+        assert_eq!(quic.latency_kind, "quic");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), quic_tcp_listener.accept())
+                .await
+                .is_err(),
+            "A UDP profile must not open TCP connections to its endpoint"
+        );
+        assert!(!std::fs::read_dir(&dir.0).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".json")
+        }));
+    }
+
+    #[tokio::test]
+    async fn unavailable_auto_group_reports_proxy_latency_failure() {
+        let dir = Scratch::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut auto = loopback_profile("trojan", &listener);
+        auto.is_auto = true;
+        let mut results = HashMap::new();
+
+        measure_profiles(
+            vec![auto.clone()],
+            &dir.0,
+            &dir.0.join("missing-core"),
+            Duration::from_secs(3),
+            |id, measurement| {
+                results.insert(id, measurement);
+                future::ready(true)
+            },
+        )
+        .await;
+
+        assert_eq!(results[&auto.id].ping, None);
+        assert_eq!(results[&auto.id].kind, "proxy");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), listener.accept())
+                .await
+                .is_err(),
+            "An Auto profile must go through its validated group"
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_proxy_api_produces_a_failed_result_within_the_profile_budget() {
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = api.local_addr().unwrap().port();
+        let measurement = tokio::time::timeout(
+            Duration::from_millis(500),
+            proxy_samples(
+                &core::api_client().unwrap(),
+                port,
+                "local-fixture",
+                "profile-id",
+                "quic",
+                Duration::from_millis(60),
+            ),
+        )
+        .await
+        .expect("A stalled API request exceeded the profile budget");
+
+        assert_eq!(measurement.ping, None);
+        assert_eq!(measurement.failures, 3);
+        assert_eq!(measurement.kind, "quic");
+    }
+
+    #[tokio::test]
+    async fn subscription_replacement_cancels_an_inflight_batch() {
+        let generation = AtomicU64::new(1);
+        let work = async {
+            generation.store(2, Ordering::SeqCst);
+            future::pending::<()>().await;
+        };
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            run_while_current(1, || future::ready(generation.load(Ordering::SeqCst)), work),
+        )
+        .await
+        .expect("The batch kept running after the subscription changed");
+    }
+
+    #[tokio::test]
+    async fn expired_batch_publishes_unavailable_results_for_unfinished_profiles() {
+        let dir = Scratch::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let profile = loopback_profile("trojan", &listener);
+        let mut results = HashMap::new();
+        measure_profiles(
+            vec![profile.clone()],
+            &dir.0,
+            &dir.0.join("missing-core"),
+            Duration::from_millis(5),
+            |id, measurement| {
+                results.insert(id, measurement);
+                future::ready(true)
+            },
+        )
+        .await;
+
+        assert_eq!(results[&profile.id].ping, None);
+        assert_eq!(results[&profile.id].failures, 3);
+    }
+
+    fn loopback_profile(protocol: &str, listener: &TcpListener) -> Server {
+        let mut profile = crate::subscription::parse_link(&format!(
+            "{protocol}://fixture@example.com:443#Fixture"
+        ))
+        .unwrap();
+        profile.outbound["server"] = json!("127.0.0.1");
+        profile.outbound["server_port"] = json!(listener.local_addr().unwrap().port());
+        profile
+    }
 }
