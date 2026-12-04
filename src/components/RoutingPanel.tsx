@@ -155,10 +155,8 @@ export default function RoutingPanel({
               <div key={dns.tag}>
                 <dt>
                   {dns.tag === network.bootstrapDns
-                    ? "Адрес VPN-сервера"
-                    : dns.tag === "regional"
-                      ? "Региональный DNS"
-                      : "DNS через VPN"}
+                    ? "DNS напрямую"
+                    : "DNS через VPN"}
                   {dns.tag === network.defaultDns ? " · основной" : ""}
                 </dt>
                 <dd>
