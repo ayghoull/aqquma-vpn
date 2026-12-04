@@ -99,14 +99,72 @@ const start = (name) => {
   return c;
 };
 const { stopChild: stop, hasExited } = await import("./process-lifecycle.mjs");
+const networkCheckUrl = "https://1.1.1.1/cdn-cgi/trace";
+function directHttpsStatus() {
+  try {
+    return execFileSync(
+      "curl.exe",
+      [
+        "--noproxy",
+        "*",
+        "--connect-timeout",
+        "4",
+        "--max-time",
+        "8",
+        "--silent",
+        "--output",
+        "NUL",
+        "--write-out",
+        "%{http_code}",
+        networkCheckUrl,
+      ],
+      { encoding: "utf8", windowsHide: true, timeout: 9000 },
+    ).trim();
+  } catch {
+    return null;
+  }
+}
+
+async function checkDirectTun() {
+  const logStart = clientLogs.length;
+  const status = directHttpsStatus();
+  await sleep(100);
+  const logs = clientLogs.slice(logStart);
+  const incoming = logs.match(
+    /\[(\d+)\s[^\]]+\]\s+inbound\/tun\[tun-in\]: inbound connection to 1\.1\.1\.1:443/,
+  );
+  const routed =
+    incoming &&
+    logs
+      .split("\n")
+      .some(
+        (line) =>
+          line.includes("[" + incoming[1] + " ") &&
+          line.includes(
+            "outbound/direct[direct]: outbound connection to 1.1.1.1:443",
+          ),
+      );
+  if (status !== "200" || !routed)
+    throw Error("Direct TUN HTTPS failed: " + logs);
+
+  const apiUrl = new URL(`http://127.0.0.1:${api}/proxies/direct/delay`);
+  apiUrl.search = new URLSearchParams({
+    url: networkCheckUrl,
+    timeout: "4000",
+  });
+  const response = await fetch(apiUrl, {
+    headers: { Authorization: "Bearer ci-local-api" },
+    signal: AbortSignal.timeout(4800),
+  });
+  if (!response.ok || !(await response.json()).delay) {
+    throw Error("Core direct recovery check failed");
+  }
+}
 const restored = async () => {
   let after;
   for (let i = 0; i < 20; i++) {
     after = snapshot();
-    if (
-      !after.testAdapters.length &&
-      isDeepStrictEqual(before, after)
-    )
+    if (!after.testAdapters.length && isDeepStrictEqual(before, after))
       return true;
     await sleep(250);
   }
@@ -212,6 +270,9 @@ try {
       stdio: "inherit",
       windowsHide: true,
     });
+  const baselineDirectStatus = directHttpsStatus();
+  report.directHttps =
+    baselineDirectStatus === "200" ? "pending" : "baseline-unavailable";
   server = start("server");
   await sleep(350);
   for (let i = 0; i < 12; i++) {
@@ -219,6 +280,10 @@ try {
     clientLogs = "";
     client = start("client");
     await ready();
+    if (i === 0 && report.directHttps === "pending") {
+      await checkDirectTun();
+      report.directHttps = "verified-tun-and-core-direct";
+    }
     const evidence = await request();
     await stop(client);
     client = null;

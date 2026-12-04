@@ -1,8 +1,16 @@
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
 use std::time::Duration;
+
+const IP_NETWORK_CHECK: &str = "https://1.1.1.1/cdn-cgi/trace";
+const DIRECT_NETWORK_CHECKS: [&str; 3] = [
+    "https://www.gstatic.com/generate_204",
+    "https://cp.cloudflare.com/generate_204",
+    IP_NETWORK_CHECK,
+];
 #[derive(Default)]
 pub struct Health {
     session: String,
@@ -79,7 +87,7 @@ pub fn spawn(app: tauri::AppHandle) {
             // A whole-network outage should not churn a healthy TUN adapter.
             let direct = tokio::select! {biased;
                 _=cancelled(intent.clone(),expected)=>{health.reset();continue;}
-                healthy=direct_available()=>healthy,
+                healthy=live_direct_available(&client,port,&secret)=>healthy,
             };
             if !direct {
                 let mut e = state.engine.lock().await;
@@ -124,6 +132,22 @@ pub async fn retry_if_due(app: &tauri::AppHandle) {
         e.defer_retry();
     }
 }
+async fn live_direct_available(client: &reqwest::Client, port: u16, secret: &str) -> bool {
+    // The local API dials via the core's bound direct outbound. A normal HTTP
+    // request from the app can still be caught by Windows' active TUN routes.
+    let core_check = async {
+        crate::core::probe_url(client, port, secret, "direct", IP_NETWORK_CHECK)
+            .await
+            .is_ok()
+    };
+    let app_check = direct_available();
+    tokio::pin!(core_check, app_check);
+    tokio::select! {
+        core_online = &mut core_check => core_online || app_check.await,
+        app_online = &mut app_check => app_online || core_check.await,
+    }
+}
+
 async fn direct_available() -> bool {
     let Ok(client) = reqwest::Client::builder()
         .no_proxy()
@@ -134,16 +158,23 @@ async fn direct_available() -> bool {
     else {
         return false;
     };
-    for url in [
-        "https://www.gstatic.com/generate_204",
-        "https://cp.cloudflare.com/generate_204",
-    ] {
-        if client
+    let client = &client;
+    first_success(DIRECT_NETWORK_CHECKS.map(|url| async move {
+        client
             .get(url)
             .send()
             .await
-            .is_ok_and(|r| r.status().is_success())
-        {
+            .is_ok_and(|response| response.status().is_success())
+    }))
+    .await
+}
+
+async fn first_success(
+    checks: impl IntoIterator<Item = impl std::future::Future<Output = bool>>,
+) -> bool {
+    let mut pending = checks.into_iter().collect::<FuturesUnordered<_>>();
+    while let Some(available) = pending.next().await {
+        if available {
             return true;
         }
     }
@@ -152,6 +183,21 @@ async fn direct_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn reachable_ip_unblocks_recovery_while_domain_checks_are_stalled() {
+        let probes = DIRECT_NETWORK_CHECKS.map(|url| async move {
+            if url == "https://1.1.1.1/cdn-cgi/trace" {
+                return true;
+            }
+            std::future::pending::<bool>().await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), first_success(probes))
+                .await
+                .expect("reachable IP should win without waiting for DNS")
+        );
+        assert!(!first_success([std::future::ready(false), std::future::ready(false)]).await);
+    }
     #[test]
     fn failures_are_consecutive_and_scoped_to_the_current_session() {
         let mut h = Health::default();
