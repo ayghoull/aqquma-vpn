@@ -148,6 +148,9 @@ impl Engine {
         self.logs.clear();
     }
     pub fn log(&mut self, level: &str, message: &str) {
+        self.log_for_connection(level, message, self.connection_generation);
+    }
+    fn log_for_connection(&mut self, level: &str, message: &str, connection_generation: u64) {
         // Never retain profile URIs, subscription tokens or credential fields.
         let lower = message.to_ascii_lowercase();
         let hidden = [
@@ -175,6 +178,7 @@ impl Engine {
             time: now(),
             level: level.into(),
             message: clean,
+            connection_generation,
         };
         let _ = self.app.emit("vpn-log", &entry);
         self.logs.push_back(entry);
@@ -364,10 +368,10 @@ impl Engine {
             return Err(e);
         }
         if let Some(out) = child.stdout.take() {
-            read_log(out, shared.clone());
+            read_log(out, shared.clone(), self.connection_generation);
         }
         if let Some(err) = child.stderr.take() {
-            read_log(err, shared.clone());
+            read_log(err, shared.clone(), self.connection_generation);
         }
         self.job = Some(job);
         self.child = Some(child);
@@ -761,7 +765,11 @@ fn hidden(c: &mut Command) -> &mut Command {
     }
     c
 }
-fn read_log<R: tokio::io::AsyncRead + Unpin + Send + 'static>(pipe: R, shared: Shared) {
+fn read_log<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+    pipe: R,
+    shared: Shared,
+    connection_generation: u64,
+) {
     // Drain pipes even while a connection command owns the engine lock.
     // A full log queue drops messages instead of blocking the VPN process.
     let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(128);
@@ -784,10 +792,12 @@ fn read_log<R: tokio::io::AsyncRead + Unpin + Send + 'static>(pipe: R, shared: S
             let mut e = shared.lock().await;
             let level = if line.contains("ERROR") || line.contains("FATAL") {
                 "error"
+            } else if line.contains("WARN") {
+                "warn"
             } else {
                 "info"
             };
-            e.log(level, &line);
+            e.log_for_connection(level, &line, connection_generation);
         }
     });
 }

@@ -63,6 +63,7 @@ export interface LogEntry {
   time: number;
   level: string;
   message: string;
+  connectionGeneration: number;
 }
 export interface Snapshot {
   status:

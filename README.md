@@ -1,4 +1,4 @@
-# AQQUMA VPN Desktop 0.8.0 · Windows x64
+# AQQUMA VPN Desktop 0.8.1 · Windows x64
 
 Tauri v2, Rust, React/TypeScript, Three.js. Ядра: sing-box 1.14.6 и Xray-core 26.11.9. Релизы: https://github.com/ayghoull/aqquma-vpn/releases .
 

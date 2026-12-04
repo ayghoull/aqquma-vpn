@@ -1641,9 +1641,17 @@ time {
 }
 .console-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-bottom: 13px;
+}
+.console-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
 }
 .console-heading > span {
   display: flex;
@@ -1692,6 +1700,29 @@ time {
 .log-line.log-error > span,
 .log-line.log-error > code {
   color: #dc9dac;
+}
+.log-line.log-warn > span {
+  color: #e6ba72;
+}
+.log-burst > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.log-burst > summary::-webkit-details-marker {
+  display: none;
+}
+.log-burst > summary > code {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.log-burst[open] > summary svg {
+  transform: rotate(90deg);
+}
+.log-details {
+  border-left: 1px solid #ffffff18;
+  padding-left: 12px;
+  margin-left: 6px;
 }
 .console-empty {
   height: 260px;
