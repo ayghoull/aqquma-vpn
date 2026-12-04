@@ -403,7 +403,9 @@ try {
     await ready();
     if (i === 0) {
       const domains = ["yandex.ru", "www.gosuslugi.ru", "vk.com"];
-      const counts = await Promise.all(domains.map(queryTunAddress));
+      const counts = await Promise.all(
+        domains.map((domain) => queryTunAddress(domain)),
+      );
       report.regionalDns = Object.fromEntries(
         domains.map((domain, i) => [domain, counts[i]]),
       );
