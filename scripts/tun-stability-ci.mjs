@@ -14,6 +14,7 @@ const { isDeepStrictEqual } = await import("node:util");
 const fs = await import("node:fs/promises"),
   path = await import("node:path"),
   net = await import("node:net"),
+  dgram = await import("node:dgram"),
   https = await import("node:https");
 const { correlatedTunRelay } = await import("./tun-evidence.mjs");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -159,6 +160,57 @@ async function checkDirectTun() {
   if (!response.ok || !(await response.json()).delay) {
     throw Error("Core direct recovery check failed");
   }
+}
+
+function queryTunAddress(domain) {
+  const socket = dgram.createSocket("udp4");
+  const query = Buffer.from([
+    0x4a,
+    0x19,
+    1,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    ...domain
+      .split(".")
+      .flatMap((label) => [label.length, ...Buffer.from(label)]),
+    0,
+    0,
+    1,
+    0,
+    1,
+  ]);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(Error(`No TUN DNS reply for ${domain}`)),
+      6500,
+    );
+    socket.once("error", reject);
+    socket.on("message", (reply) => {
+      if (
+        reply.length >= 12 &&
+        reply.readUInt16BE(0) === query.readUInt16BE(0)
+      ) {
+        const code = reply.readUInt16BE(2) & 15;
+        const count = reply.readUInt16BE(6);
+        if (code === 0 && count > 0) resolve(count);
+        else
+          reject(
+            Error(
+              `TUN DNS failed for ${domain} (RCODE ${code}, ${count} answers)`,
+            ),
+          );
+      }
+    });
+    socket.send(query, 53, "172.19.0.2");
+    socket.once("close", () => clearTimeout(timer));
+  }).finally(() => socket.close());
 }
 
 async function checkBoundPing() {
@@ -311,6 +363,13 @@ try {
     clientLogs = "";
     client = start("client");
     await ready();
+    if (i === 0) {
+      const domains = ["yandex.ru", "www.gosuslugi.ru", "vk.com"];
+      const counts = await Promise.all(domains.map(queryTunAddress));
+      report.regionalDns = Object.fromEntries(
+        domains.map((domain, i) => [domain, counts[i]]),
+      );
+    }
     if (i === 0 && report.directHttps === "pending") {
       await checkDirectTun();
       report.directHttps = "verified-tun-and-core-direct";

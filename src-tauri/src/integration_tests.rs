@@ -133,7 +133,7 @@ fn write_isolated_ci_tun_fixture() {
         selected: &node.id,
         mode: "tun",
         routing: &Routing {
-            preset: "global".into(),
+            preset: "smart".into(),
             custom: vec![crate::model::CustomRule {
                 id: "ci-direct-control".into(),
                 kind: "ip_cidr".into(),
@@ -143,7 +143,7 @@ fn write_isolated_ci_tun_fixture() {
             ..Default::default()
         },
         catalog: &Catalog::default(),
-        data: &dir,
+        data: &root().join("binaries/geodata"),
         proxy_port: mixed,
         api_port: api,
         secret: "ci-local-api",

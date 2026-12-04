@@ -298,10 +298,10 @@ pub fn build(input: ConfigInput<'_>) -> Result<Value, String> {
         );
         rules.push(json!({"rule_set":["regional-domains","regional-geoip"],"action":"route","outbound":"direct"}));
         dns_rules.push(
-            json!({"domain_suffix":c.regional_suffixes,"action":"route","server":"regional"}),
+            json!({"domain_suffix":c.regional_suffixes,"action":"route","server":"bootstrap"}),
         );
         dns_rules
-            .push(json!({"rule_set":["regional-domains"],"action":"route","server":"regional"}));
+            .push(json!({"rule_set":["regional-domains"],"action":"route","server":"bootstrap"}));
     } else if r.preset == "blocked" {
         rules.push(json!({"domain_suffix":c.blocked_suffixes,"action":"route","outbound":"proxy"}));
         dns_rules
@@ -323,7 +323,9 @@ pub fn build(input: ConfigInput<'_>) -> Result<Value, String> {
     };
     Ok(json!({
         "log":{"level":"info","timestamp":true},
-        "dns":{"servers":[{"type":"udp","tag":"bootstrap","server":"1.1.1.1"},{"type":"https","tag":"secure","server":"1.1.1.1","server_port":443,"path":"/dns-query","detour":"proxy"},{"type":"udp","tag":"regional","server":"77.88.8.8"}],"rules":dns_rules,"final":if r.preset=="blocked"{"bootstrap"}else{"secure"},"strategy":"prefer_ipv4"},
+        // Windows strict TUN blocks plaintext DNS on the physical NIC.
+        // The numeric DoH peer bootstraps itself without any DNS lookup.
+        "dns":{"servers":[{"type":"https","tag":"bootstrap","server":"1.1.1.1","server_port":443,"path":"/dns-query","tls":{"enabled":true,"server_name":"cloudflare-dns.com"}},{"type":"https","tag":"secure","server":"1.1.1.1","server_port":443,"path":"/dns-query","detour":"proxy"}],"rules":dns_rules,"final":if r.preset=="blocked"{"bootstrap"}else{"secure"},"strategy":"prefer_ipv4"},
         "inbounds":inbounds,"outbounds":outbounds,
         "route":{"rules":rules,"rule_set":sets,"final":if r.preset=="blocked"{"direct"}else{"proxy"},"auto_detect_interface":true,"default_domain_resolver":{"server":"bootstrap","strategy":"prefer_ipv4"}},
         "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{api_port}"),"secret":secret,"default_mode":"rule"}}
@@ -388,6 +390,17 @@ mod tests {
             .any(|r| r["domain_suffix"][0] == "example.com"));
         assert_eq!(c["inbounds"][1]["strict_route"], true);
         assert_eq!(c["route"]["final"], "proxy");
+        let dns = c["dns"]["servers"].as_array().unwrap();
+        let bootstrap = dns.iter().find(|dns| dns["tag"] == "bootstrap").unwrap();
+        assert_eq!(bootstrap["type"], "https");
+        assert_eq!(bootstrap["server_port"], 443);
+        assert!(bootstrap.get("detour").is_none());
+        assert!(c["dns"]["rules"].as_array().unwrap().iter().any(|rule| {
+            rule["server"] == "bootstrap"
+                && rule["domain_suffix"]
+                    .as_array()
+                    .is_some_and(|domains| domains.contains(&json!("ru")))
+        }));
         r.preset = "blocked".into();
         let c = build(ConfigInput {
             servers: std::slice::from_ref(&s),
