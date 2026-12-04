@@ -75,6 +75,13 @@ pub fn convert(o: &Value) -> Value {
     };
     json!({"protocol":xray_protocol,"settings":settings,"streamSettings":stream})
 }
+
+pub(crate) fn tcp_reality_uses_xray(outbound: &Value) -> bool {
+    outbound["type"] == "vless"
+        && outbound["tls"]["reality"]["enabled"] == true
+        && outbound["transport"].is_null()
+}
+
 struct ConfigFile(PathBuf);
 impl Drop for ConfigFile {
     fn drop(&mut self) {
@@ -101,10 +108,10 @@ pub fn config(
     let mut balancers = Vec::new();
     let mut observer = None;
     let mut ports = Vec::new();
-    for server in servers
-        .iter_mut()
-        .filter(|s| (s.xray.is_object() || s.is_auto) && only.is_none_or(|id| s.id == id))
-    {
+    for server in servers.iter_mut().filter(|s| {
+        only.is_none_or(|id| s.id == id)
+            && (s.xray.is_object() || s.is_auto || tcp_reality_uses_xray(&s.outbound))
+    }) {
         let listener =
             std::net::TcpListener::bind("127.0.0.1:0").map_err(|_| "Нет свободного порта Xray")?;
         let port = listener.local_addr().map_err(|_| "Нет адреса Xray")?.port();
@@ -138,7 +145,12 @@ pub fn config(
             observer = Some(json!({"subjectSelector":tags,"pingConfig":group["ping"]}));
             rules.push(json!({"type":"field","inboundTag":[inbound],"balancerTag":server.id}));
         } else {
-            let mut outbound = server.xray.clone();
+            // Convert the runtime copy so cached profiles and TCP ping retain the real peer.
+            let mut outbound = if server.xray.is_object() {
+                server.xray.clone()
+            } else {
+                convert(&server.outbound)
+            };
             outbound["tag"] = json!(server.id);
             outbounds.push(outbound);
             rules.push(json!({"type":"field","inboundTag":[inbound],"outboundTag":server.id}));
@@ -197,6 +209,47 @@ fn xray_probe_group_binds_each_numeric_peer_to_its_family_interface() {
     );
     group["outbounds"][1]["settings"]["vnext"][0]["address"] = json!("example.com");
     assert!(bind_probe_outbounds(&mut group, &network).is_err());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn cached_tcp_reality_uses_xray_with_pinned_server_and_original_identity() {
+    let node = "vless://11111111-1111-4111-8111-111111111111@node.example.com:443?security=reality&sni=front.example.com&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&fp=chrome&flow=xtls-rprx-vision&type=tcp#Sweden";
+    let cached = crate::subscription::parse_link(node).unwrap();
+    let mut servers = [cached.clone()];
+    crate::subscription::pin_with(&mut servers, Some(&cached.id), |host| {
+        assert_eq!(host, "node.example.com");
+        std::future::ready(vec!["1.1.1.1:443".parse().unwrap()])
+    })
+    .await
+    .unwrap();
+    let (config, _) = config(&mut servers, Some(&cached.id))
+        .unwrap()
+        .expect("cached TCP REALITY is bridged");
+    let outbound = &config["outbounds"][0];
+    assert_eq!(outbound["settings"]["vnext"][0]["address"], "1.1.1.1");
+    assert_eq!(
+        outbound["settings"]["vnext"][0]["users"][0]["flow"],
+        "xtls-rprx-vision"
+    );
+    assert_eq!(
+        outbound["streamSettings"]["realitySettings"]["serverName"],
+        "front.example.com"
+    );
+    assert_eq!(
+        outbound["streamSettings"]["realitySettings"]["shortId"],
+        "abcd"
+    );
+    assert_eq!(servers[0].id, cached.id);
+    assert_eq!(servers[0].outbound["type"], "socks");
+    assert_eq!(cached.outbound["server"], "node.example.com");
+
+    let mut unavailable = [cached];
+    assert!(crate::subscription::pin_with(&mut unavailable, None, |_| {
+        std::future::ready(vec!["127.0.0.1:443".parse().unwrap()])
+    })
+    .await
+    .is_err());
 }
 
 impl Session {

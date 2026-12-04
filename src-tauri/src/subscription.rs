@@ -924,9 +924,13 @@ mod provider_tests {
         let (config, ports) = crate::hybrid::config(&mut sub.servers.clone(), None)
             .unwrap()
             .unwrap();
-        assert_eq!(ports.len(), 2);
+        assert_eq!(ports.len(), 3);
         assert_eq!(
             config["routing"]["rules"][1]["outboundTag"],
+            sub.servers[1].id
+        );
+        assert_eq!(
+            config["routing"]["rules"][2]["outboundTag"],
             sub.servers[3].id
         );
         assert_eq!(

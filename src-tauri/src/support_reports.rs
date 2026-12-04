@@ -103,7 +103,11 @@ fn classify(level: &str, message: &str) -> Option<(&'static str, &'static str)> 
         } else {
             "outbound_timeout"
         }
-    } else if m.contains("handshake") || m.contains("certificate") {
+    } else if m.contains("handshake")
+        || m.contains("certificate")
+        || m.contains("reality verification failed")
+        || m.contains("initialize vision")
+    {
         "handshake_error"
     } else if m.contains("reset by peer") || m.contains("forcibly closed") {
         "connection_reset"
@@ -375,5 +379,16 @@ mod tests {
         r.acknowledge(sent);
         assert_eq!(r.events.len(), 1);
         assert_eq!(r.events[0].1.code, "dns_timeout");
+        assert_eq!(
+            classify("error", "outbound/vless[peer]: reality verification failed"),
+            Some(("handshake_error", "vless"))
+        );
+        assert_eq!(
+            classify(
+                "error",
+                "outbound/vless[peer]: initialize vision: unsupported TLS connection"
+            ),
+            Some(("handshake_error", "vless"))
+        );
     }
 }
