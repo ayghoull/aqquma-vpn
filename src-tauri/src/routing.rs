@@ -185,6 +185,10 @@ pub fn report(config: &Value) -> NetworkReport {
     }
 }
 pub fn build(input: ConfigInput<'_>) -> Result<Value, String> {
+    build_with_uplink(input, false)
+}
+
+pub fn build_with_uplink(input: ConfigInput<'_>, ipv4_only_uplink: bool) -> Result<Value, String> {
     let ConfigInput {
         servers,
         selected,
@@ -196,6 +200,7 @@ pub fn build(input: ConfigInput<'_>) -> Result<Value, String> {
         api_port,
         secret,
     } = input;
+    let direct_ipv4 = mode == "tun" && ipv4_only_uplink;
     validate(r)?;
     validate_catalog(c)?;
     if !servers.iter().any(|s| s.id == selected) {
@@ -290,6 +295,25 @@ pub fn build(input: ConfigInput<'_>) -> Result<Value, String> {
     rules.push(json!({"domain_suffix":YOUTUBE_DOMAINS,"action":"route","outbound":"proxy"}));
     dns_rules.push(json!({"domain_suffix":YOUTUBE_DOMAINS,"action":"route","server":"secure"}));
     if r.preset == "smart" {
+        // A browser can still dial a cached AAAA record after reconnecting.
+        // Re-resolve the exact HTTPS host without changing the TLS stream.
+        if direct_ipv4 {
+            for host in [
+                "yandex.ru",
+                "ya.ru",
+                "sso.passport.yandex.ru",
+                "passport.yandex.ru",
+                "dzen.ru",
+            ] {
+                rules.push(json!({
+                    "type": "logical", "mode": "and", "rules": [
+                        {"inbound": ["tun-in"], "network": "tcp", "port": 443, "domain": [host]},
+                        {"ip_cidr": ["2000::/3"]}
+                    ],
+                    "action": "route", "outbound": "direct", "override_address": host
+                }));
+            }
+        }
         for (tag, file) in [
             ("regional-domains", "geosite-category-ru.srs"),
             ("regional-geoip", "geoip-ru.srs"),
@@ -310,9 +334,36 @@ pub fn build(input: ConfigInput<'_>) -> Result<Value, String> {
         dns_rules
             .push(json!({"domain_suffix":c.blocked_suffixes,"action":"route","server":"secure"}));
     }
+    if direct_ipv4 {
+        // Preserve the order of DNS overrides. Only domains assigned to a
+        // direct resolver lose AAAA, while VPN exits can still reach IPv6.
+        dns_rules = dns_rules
+            .into_iter()
+            .flat_map(|rule| {
+                let ipv4 = if rule["server"] == "bootstrap" {
+                    let mut nodata = rule.clone();
+                    nodata.as_object_mut().unwrap().remove("server");
+                    nodata["query_type"] = json!(["AAAA"]);
+                    nodata["action"] = json!("predefined");
+                    nodata["rcode"] = json!("NOERROR");
+                    Some(nodata)
+                } else {
+                    None
+                };
+                [ipv4, Some(rule)].into_iter().flatten()
+            })
+            .collect();
+        if r.preset == "blocked" {
+            dns_rules.push(json!({"query_type":["AAAA"],"action":"predefined","rcode":"NOERROR"}));
+        }
+    }
+    let mut direct = json!({"type":"direct","tag":"direct"});
+    if direct_ipv4 {
+        direct["domain_resolver"] = json!({"server":"bootstrap","strategy":"ipv4_only"});
+    }
     let mut outbounds = vec![
         json!({"type":"selector","tag":"proxy","outbounds":servers.iter().map(|s|&s.id).collect::<Vec<_>>(),"default":selected,"interrupt_exist_connections":true}),
-        json!({"type":"direct","tag":"direct"}),
+        direct,
     ];
     outbounds.extend(servers.iter().map(|s| s.outbound.clone()));
     let mut inbounds =

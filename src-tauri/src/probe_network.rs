@@ -131,6 +131,13 @@ pub(crate) struct ProbeNetwork {
 }
 
 impl ProbeNetwork {
+    pub(crate) fn has_ipv4_without_ipv6(&self) -> bool {
+        #[cfg(windows)]
+        return self.ipv4.is_some() && self.ipv6.is_none();
+        #[cfg(not(windows))]
+        false
+    }
+
     #[cfg(all(test, windows))]
     pub(crate) fn fixture(ipv4: Option<&str>, ipv6: Option<&str>) -> Self {
         let uplink = |name: &str| Uplink {

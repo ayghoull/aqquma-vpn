@@ -351,17 +351,22 @@ impl Engine {
         self.hybrid =
             crate::hybrid::Session::start(&self.dir, &mut servers, self.selected.as_deref())
                 .await?;
-        let mut config = routing::build(routing::ConfigInput {
-            servers: &servers,
-            selected: self.selected.as_deref().unwrap(),
-            mode: &self.prefs.mode,
-            routing: &self.prefs.routing,
-            catalog: &self.catalog,
-            data: &data,
-            proxy_port: port,
-            api_port: self.api_port,
-            secret: &self.api_secret,
-        })?;
+        let direct_ipv4 = self.prefs.mode == "tun"
+            && crate::probe_network::ProbeNetwork::discover().has_ipv4_without_ipv6();
+        let mut config = routing::build_with_uplink(
+            routing::ConfigInput {
+                servers: &servers,
+                selected: self.selected.as_deref().unwrap(),
+                mode: &self.prefs.mode,
+                routing: &self.prefs.routing,
+                catalog: &self.catalog,
+                data: &data,
+                proxy_port: port,
+                api_port: self.api_port,
+                secret: &self.api_secret,
+            },
+            direct_ipv4,
+        )?;
         let local_proxy =
             (self.prefs.mode == "proxy-only").then(|| LocalProxy::configure(&mut config, port));
         let network = routing::report(&config);
