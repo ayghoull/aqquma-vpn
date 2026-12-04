@@ -1,4 +1,5 @@
-use crate::{core::Engine, platform, storage, updates, AppState};
+use crate::{core::Engine, platform, storage, subscription, updates, AppState};
+use reqwest::StatusCode;
 use serde::Serialize;
 use std::{
     collections::VecDeque,
@@ -209,12 +210,13 @@ impl Report {
 #[derive(Default)]
 pub struct Upload {
     pending: Option<(Report, u64)>,
+    access: Option<String>,
     after: Option<Instant>,
 }
 
 fn upload_key(dir: &Path) -> Result<String, String> {
     let encrypted = std::fs::read(dir.join(KEY_FILE))
-        .map_err(|_| "Для этой установки ещё не настроен доступ к диагностике")?;
+        .map_err(|_| "Добавьте подписку AQQUMA VPN для отправки отчётов")?;
     let mut bytes = platform::protect(&encrypted, true)?;
     let key = std::str::from_utf8(&bytes)
         .ok()
@@ -246,43 +248,93 @@ async fn send(state: &AppState, manual: bool) -> Result<(), String> {
             engine.support_reports.sequence,
         ));
     }
-    let key = upload_key(&engine.dir)?;
+    let (dir, url, device) = (
+        engine.dir.clone(),
+        engine.secret.url.clone(),
+        engine.secret.device.clone(),
+    );
     drop(engine);
-    let Some((report, sequence)) = upload.pending.as_ref() else {
-        return Ok(());
-    };
-    if deliver(report, key).await? {
+    let client = upload_client()?;
+    let result = send_pending(&mut upload, &client, &dir, &url, &device).await;
+    if result.is_err() {
+        upload.after = Some(Instant::now() + Duration::from_secs(120));
+        return result;
+    }
+    if let Some((_, sequence)) = upload.pending.take() {
         state
             .engine
             .lock()
             .await
             .support_reports
-            .acknowledge(*sequence);
-        upload.pending = None;
-        upload.after = Some(Instant::now() + Duration::from_secs(120));
-        Ok(())
-    } else {
-        upload.after = Some(Instant::now() + Duration::from_secs(60));
-        Err("Отчёт ещё не принят сервером. Приложение повторит отправку.".into())
+            .acknowledge(sequence);
     }
+    upload.access = None;
+    upload.after = Some(Instant::now() + Duration::from_secs(120));
+    Ok(())
 }
 
-async fn deliver(report: &Report, key: String) -> Result<bool, String> {
-    let client = reqwest::Client::builder()
+async fn send_pending(
+    upload: &mut Upload,
+    client: &reqwest::Client,
+    dir: &Path,
+    url: &str,
+    device: &str,
+) -> Result<(), String> {
+    let Some((report, _)) = upload.pending.as_ref() else {
+        return Err("Нет отчёта для отправки".into());
+    };
+    let mut access = upload.access.take();
+    for _ in 0..2 {
+        let key = if let Some(key) = access.take() {
+            key
+        } else if url.is_empty() {
+            upload_key(dir)?
+        } else {
+            subscription::diagnostics_access(client, url, device, report.id).await?
+        };
+        let result = deliver(client, report, &key).await;
+        match result {
+            Ok(StatusCode::NO_CONTENT) => return Ok(()),
+            Ok(StatusCode::UNAUTHORIZED) if !url.is_empty() => continue,
+            Ok(
+                StatusCode::BAD_REQUEST
+                | StatusCode::PAYLOAD_TOO_LARGE
+                | StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ) => {
+                return Err("Сервер отклонил формат отчёта".into());
+            }
+            _ => {
+                upload.access = Some(key);
+                return Err("Отчёт пока не принят. Приложение повторит отправку.".into());
+            }
+        }
+    }
+    Err("Сервер не подтвердил разрешение на отправку отчёта".into())
+}
+
+fn upload_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(7))
         .build()
-        .map_err(|_| "Не удалось подготовить отправку отчёта")?;
-    Ok(client
+        .map_err(|_| "Не удалось подготовить отправку отчёта".into())
+}
+
+async fn deliver(
+    client: &reqwest::Client,
+    report: &Report,
+    key: &str,
+) -> Result<StatusCode, reqwest::Error> {
+    client
         .post(ENDPOINT)
         .bearer_auth(key)
         .json(report)
         .send()
         .await
-        .is_ok_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT))
+        .map(|response| response.status())
 }
 
 pub fn spawn(app: tauri::AppHandle) {
@@ -306,9 +358,6 @@ pub async fn set_diagnostics_enabled(
     let mut engine = state.engine.lock().await;
     if engine.app.config().identifier.ends_with(".preview") {
         return Err("Отправка недоступна в предпросмотре".into());
-    }
-    if enabled {
-        upload_key(&engine.dir)?;
     }
     let mut preferences = engine.prefs.clone();
     preferences.send_diagnostics = enabled;
@@ -337,9 +386,9 @@ mod tests {
         let Some(dir) = std::env::var_os("AQQUMA_SUPPORT_SYNTHETIC_PROBE") else {
             return;
         };
-        let report = Report {
+        let mut report = Report {
             schema: 1,
-            id: uuid::Uuid::parse_str("00000000-0000-4000-8000-000000000091").unwrap(),
+            id: uuid::Uuid::new_v4(),
             app: env!("CARGO_PKG_VERSION"),
             sing_box: Some("1.14.6".into()),
             xray: Some("26.11.9".into()),
@@ -357,9 +406,24 @@ mod tests {
                 path: "other",
             }],
         };
-        assert!(deliver(&report, upload_key(Path::new(&dir)).unwrap())
-            .await
-            .unwrap());
+        let secrets = storage::load(Path::new(&dir)).unwrap();
+        let client = upload_client().unwrap();
+        let report_id = report.id;
+        let key =
+            subscription::diagnostics_access(&client, &secrets.url, &secrets.device, report_id)
+                .await
+                .unwrap();
+        report.id = uuid::Uuid::new_v4();
+        assert_eq!(
+            deliver(&client, &report, &key).await.unwrap(),
+            StatusCode::UNAUTHORIZED
+        );
+        report.id = report_id;
+        assert_eq!(
+            deliver(&client, &report, &key).await.unwrap(),
+            StatusCode::NO_CONTENT
+        );
+        println!("Accepted synthetic diagnostics report {report_id}");
     }
 
     #[test]
