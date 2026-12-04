@@ -589,7 +589,8 @@ impl Engine {
         }
     }
     pub fn waiting_for_network(&mut self) {
-        self.connection_warning = Some("Сеть временно недоступна. Ожидаем восстановления.".into());
+        self.connection_warning =
+            Some("Не удалось подтвердить доступ к сети. Проверим снова.".into());
         self.emit();
     }
     pub fn selected_removed(&mut self) {

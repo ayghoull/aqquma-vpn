@@ -134,6 +134,12 @@ fn write_isolated_ci_tun_fixture() {
         mode: "tun",
         routing: &Routing {
             preset: "global".into(),
+            custom: vec![crate::model::CustomRule {
+                id: "ci-direct-control".into(),
+                kind: "ip_cidr".into(),
+                value: "1.1.1.1/32".into(),
+                action: "direct".into(),
+            }],
             ..Default::default()
         },
         catalog: &Catalog::default(),
