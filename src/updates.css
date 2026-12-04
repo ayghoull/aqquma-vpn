@@ -468,3 +468,42 @@
     gap: 22px;
   }
 }
+.journal-views {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.journal-views button {
+  padding: 8px 13px;
+  border-radius: 9px;
+}
+
+.journal-views button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.journal-privacy {
+  margin: 0 0 14px;
+  color: #a4b2b8;
+}
+
+.connection-log-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(125px, auto) minmax(170px, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  padding: 8px 4px;
+  border-bottom: 1px solid #ffffff0f;
+  font: 14px "Inter Variable", sans-serif;
+}
+
+.connection-log-row code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connection-log-row time { color: #91a1ac; }
+.connection-log-error { color: #ffa4af; }

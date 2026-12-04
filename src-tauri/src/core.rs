@@ -43,6 +43,8 @@ pub struct Engine {
     api_secret: String,
     logs: VecDeque<LogEntry>,
     pub support_reports: crate::support_reports::Recorder,
+    pub connection_log: crate::connection_log::Journal,
+    pub support_proxy_port: Option<u16>,
     down: u64,
     up: u64,
     down_speed: u64,
@@ -120,6 +122,8 @@ impl Engine {
             api_secret: String::new(),
             logs: VecDeque::new(),
             support_reports: crate::support_reports::Recorder::default(),
+            connection_log: crate::connection_log::Journal::default(),
+            support_proxy_port: None,
             down: 0,
             up: 0,
             down_speed: 0,
@@ -249,6 +253,7 @@ impl Engine {
         self.hybrid.take();
         self.network = None;
         self.local_proxy = None;
+        self.support_proxy_port = None;
         let result = platform::recover_proxy(&self.dir, Some(std::process::id()));
         let _ = std::fs::remove_file(self.runtime_path());
         self.connected_at = None;
@@ -360,7 +365,11 @@ impl Engine {
         let local_proxy =
             (self.prefs.mode == "proxy-only").then(|| LocalProxy::configure(&mut config, port));
         let network = routing::report(&config);
-        config["log"]["level"] = serde_json::json!("warn");
+        config["log"]["level"] = serde_json::json!(if self.prefs.record_connections {
+            "debug"
+        } else {
+            "warn"
+        });
         let path = self.runtime_path();
         std::fs::write(
             &path,
@@ -393,7 +402,7 @@ impl Engine {
         let job = ProcessJob::new()?;
         let mut cmd = Command::new(&bin);
         hidden(&mut cmd)
-            .args(["run", "-c"])
+            .args(["--disable-color", "run", "-c"])
             .arg(path)
             .current_dir(&self.dir)
             .stdout(Stdio::piped())
@@ -448,6 +457,7 @@ impl Engine {
         }
         self.network = Some(network);
         self.local_proxy = local_proxy;
+        self.support_proxy_port = (self.prefs.mode == "tun").then_some(port);
         self.verified = false;
         self.connection_warning = None;
         self.traffic = Arc::new(crate::metrics::Counters::default());
@@ -853,12 +863,15 @@ fn read_log<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
     tauri::async_runtime::spawn(async move {
         while let Some(line) = rx.recv().await {
             let mut e = shared.lock().await;
+            if e.prefs.record_connections && e.connection_generation == connection_generation {
+                e.connection_log.record(now(), connection_generation, &line);
+            }
             let level = if line.contains("ERROR") || line.contains("FATAL") {
                 "error"
             } else if line.contains("WARN") {
                 "warn"
             } else {
-                "info"
+                continue;
             };
             e.log_for_connection(level, &line, connection_generation);
         }

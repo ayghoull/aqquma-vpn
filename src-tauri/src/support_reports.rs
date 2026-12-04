@@ -135,6 +135,15 @@ struct Report {
     protocol: Option<&'static str>,
     country: Option<String>,
     events: Vec<Event>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<ConnectionDetails>,
+}
+
+#[derive(Serialize)]
+struct ConnectionDetails {
+    tun_stack: String,
+    application_rules: String,
+    connections: Vec<crate::connection_log::Entry>,
 }
 
 fn version(core: &str) -> Option<String> {
@@ -203,6 +212,7 @@ impl Report {
                 .iter()
                 .map(|(_, event)| event.clone())
                 .collect(),
+            details: None,
         }
     }
 }
@@ -376,6 +386,140 @@ pub async fn send_diagnostics(state: tauri::State<'_, AppState>) -> Result<(), S
     send(&state, true).await
 }
 
+#[tauri::command]
+pub async fn send_connection_report(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    // Keep connection reports manual. Failed detailed reports never enter the
+    // background queue.
+    let _upload = state.support_upload.lock().await;
+    let (mut report, details, proxy_port, session, dir, url, device) = {
+        let engine = state.engine.lock().await;
+        if engine.app.config().identifier.ends_with(".preview") || !engine.prefs.send_diagnostics {
+            return Err("Включите отправку отчётов в настройках приложения".into());
+        }
+        let details = ConnectionDetails {
+            tun_stack: engine.prefs.routing.tun_stack.clone(),
+            application_rules: engine.prefs.routing.app_mode.clone(),
+            connections: engine.connection_log.report(),
+        };
+        (
+            Report::from_engine(&engine),
+            details,
+            engine.support_proxy_port,
+            engine.connection_generation,
+            engine.dir.clone(),
+            engine.secret.url.clone(),
+            engine.secret.device.clone(),
+        )
+    };
+    let mut details = details;
+    if let Some(port) = proxy_port {
+        let mut probes =
+            futures_util::future::join_all(["www.youtube.com", "yandex.ru"].into_iter().flat_map(
+                |domain| {
+                    [None, Some(port)]
+                        .into_iter()
+                        .map(move |proxy| diagnose_site(domain, proxy, session))
+                },
+            ))
+            .await;
+        let engine = state.engine.lock().await;
+        if engine.connection_generation == session && engine.support_proxy_port == Some(port) {
+            probes.append(&mut details.connections);
+            probes.truncate(256);
+            details.connections = probes;
+        }
+    }
+    if details.connections.is_empty() {
+        return Err("Журнал пуст. Включите запись и повторите попытку открыть сайт.".into());
+    }
+    report.schema = 2;
+    report.details = Some(details);
+    let client = upload_client()?;
+    let mut upload = Upload {
+        pending: Some((report, 0)),
+        ..Default::default()
+    };
+    send_pending(&mut upload, &client, &dir, &url, &device)
+        .await
+        .map_err(|error| {
+            if error == "Отчёт пока не принят. Приложение повторит отправку."
+            {
+                "Журнал пока не принят. Повторите отправку вручную.".into()
+            } else {
+                error
+            }
+        })
+}
+
+async fn diagnose_site(
+    domain: &'static str,
+    proxy: Option<u16>,
+    session: u64,
+) -> crate::connection_log::Entry {
+    let mut command = tokio::process::Command::new(platform::system_tool("curl.exe"));
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let proxy_url = proxy
+        .map(|port| format!("http://127.0.0.1:{port}"))
+        .unwrap_or_default();
+    command.kill_on_drop(true).args([
+        "-q",
+        "--silent",
+        "--proxy",
+        &proxy_url,
+        "--noproxy",
+        "",
+        "--proto",
+        "=https",
+        "--connect-timeout",
+        "4",
+        "--max-time",
+        "6",
+        "--output",
+        "NUL",
+        "--write-out",
+        "%{http_code}",
+        &format!("https://{domain}/"),
+    ]);
+    let output = tokio::time::timeout(Duration::from_secs(8), command.output()).await;
+    let (status, error) = match output {
+        Ok(Ok(output)) => {
+            let status = std::str::from_utf8(&output.stdout)
+                .ok()
+                .and_then(|value| value.trim().parse::<u16>().ok())
+                .filter(|status| (100..600).contains(status));
+            let error = match output.status.code() {
+                Some(0) if status.is_some() => None,
+                Some(5 | 6) => Some("dns_error"),
+                Some(7) => Some("connect_error"),
+                Some(28) => Some("timeout"),
+                Some(35) => Some("handshake_error"),
+                Some(51 | 60) => Some("certificate_error"),
+                Some(52) => Some("closed"),
+                Some(55 | 56) => Some("io_error"),
+                _ => Some("other_error"),
+            };
+            (status, error)
+        }
+        Ok(Err(_)) => (None, Some("probe_unavailable")),
+        Err(_) => (None, Some("timeout")),
+    };
+    crate::connection_log::Entry {
+        session,
+        time: crate::model::now(),
+        domain: Some(domain.to_string()),
+        port: Some(443),
+        path: Some(if proxy.is_some() {
+            "local_proxy_probe"
+        } else {
+            "tun_probe"
+        }),
+        http_status: status,
+        error,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,6 +549,7 @@ mod tests {
                 code: "outbound_timeout",
                 path: "other",
             }],
+            details: None,
         };
         let secrets = storage::load(Path::new(&dir)).unwrap();
         let client = upload_client().unwrap();

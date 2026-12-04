@@ -45,7 +45,7 @@ def submit(request):
     if not re.fullmatch(r"[0-9]{1,6}", size):
         return request.reply(411, "")
     length = int(size)
-    if not 1 <= length <= 16384:
+    if not 1 <= length <= 131072:
         return request.reply(413, "")
     conn = http.client.HTTPConnection("127.0.0.1", 9109, timeout=5)
     try:
