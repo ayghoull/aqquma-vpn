@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Catalog {
     pub schema_version: u32,
@@ -54,6 +54,7 @@ pub fn validate(r: &Routing) -> Result<(), String> {
         return Err("Некорректный режим или больше 256 приложений".into());
     }
     let mut paths = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
     for app in &r.apps {
         crate::applications::validate_path(&app.path)?;
         if !["proxy", "direct"].contains(&app.action.as_str())
@@ -66,6 +67,9 @@ pub fn validate(r: &Routing) -> Result<(), String> {
         }
         if app.name.len() > 200 || !paths.insert(app.path.to_lowercase()) {
             return Err("Повтор приложения или слишком длинное название".into());
+        }
+        if app.match_by_name && !names.insert(executable_name(&app.path).to_lowercase()) {
+            return Err("Оставьте одно правило по имени для каждого EXE".into());
         }
     }
     if r.app_mode != "off" && r.apps.is_empty() {
@@ -97,6 +101,9 @@ pub fn validate(r: &Routing) -> Result<(), String> {
     }
     Ok(())
 }
+fn executable_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
 pub struct ConfigInput<'a> {
     pub servers: &'a [Server],
     pub selected: &'a str,
@@ -107,6 +114,60 @@ pub struct ConfigInput<'a> {
     pub proxy_port: u16,
     pub api_port: u16,
     pub secret: &'a str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkReport {
+    dns: Vec<DnsReport>,
+    default_dns: String,
+    bootstrap_dns: String,
+    ip_strategy: String,
+    default_outbound: String,
+    route_rules: usize,
+    rule_sets: usize,
+    lan_direct: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DnsReport {
+    tag: String,
+    kind: String,
+    server: String,
+    via_proxy: bool,
+}
+
+pub fn report(config: &Value) -> NetworkReport {
+    let string = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let dns = &config["dns"];
+    let route = &config["route"];
+    let rules = route["rules"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    NetworkReport {
+        dns: dns["servers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|server| DnsReport {
+                tag: string(&server["tag"]),
+                kind: string(&server["type"]),
+                server: string(&server["server"]),
+                via_proxy: server["detour"] == "proxy",
+            })
+            .collect(),
+        default_dns: string(&dns["final"]),
+        bootstrap_dns: string(&route["default_domain_resolver"]["server"]),
+        ip_strategy: string(&dns["strategy"]),
+        default_outbound: string(&route["final"]),
+        route_rules: rules.len(),
+        rule_sets: route["rule_set"].as_array().map_or(0, Vec::len),
+        lan_direct: rules
+            .iter()
+            .any(|rule| rule["ip_is_private"] == true && rule["outbound"] == "direct"),
+    }
 }
 pub fn build(input: ConfigInput<'_>) -> Result<Value, String> {
     let ConfigInput {
@@ -131,29 +192,42 @@ pub fn build(input: ConfigInput<'_>) -> Result<Value, String> {
         json!({"protocol":"dns","action":"hijack-dns"}),
     ];
     let mut dns_rules = vec![];
-    rules.push(json!({"ip_is_private":true,"action":"route","outbound":"direct"}));
+    rules.push(if r.allow_lan {
+        json!({"ip_is_private":true,"action":"route","outbound":"direct"})
+    } else {
+        json!({"ip_is_private":true,"action":"reject"})
+    });
     // Explicit application choices override domain scenarios; DNS and LAN stay system-wide.
     if mode == "tun" && r.app_mode != "off" {
-        for action in ["proxy", "direct"] {
-            let patterns = r
-                .apps
-                .iter()
-                .filter(|a| {
-                    if r.app_mode == "rules" {
-                        a.action == action
-                    } else {
-                        action
-                            == if r.app_mode == "include" {
-                                "proxy"
-                            } else {
-                                "direct"
-                            }
-                    }
-                })
-                .map(|a| format!("(?i)^{}$", escape_process_path(&a.path.replace('/', "\\"))))
-                .collect::<Vec<_>>();
-            if !patterns.is_empty() {
-                rules.push(json!({"inbound":["tun-in"],"process_path_regex":patterns,"action":"route","outbound":action}));
+        // An exact path can override the default for executables with the same name.
+        for by_name in [false, true] {
+            for action in ["proxy", "direct"] {
+                let patterns = r
+                    .apps
+                    .iter()
+                    .filter(|a| {
+                        a.match_by_name == by_name
+                            && action
+                                == match r.app_mode.as_str() {
+                                    "include" => "proxy",
+                                    "exclude" => "direct",
+                                    _ => a.action.as_str(),
+                                }
+                    })
+                    .map(|a| {
+                        if by_name {
+                            format!(
+                                r"(?i)[/\\]{}$",
+                                escape_process_path(executable_name(&a.path))
+                            )
+                        } else {
+                            format!("(?i)^{}$", escape_process_path(&a.path.replace('/', "\\")))
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                if !patterns.is_empty() {
+                    rules.push(json!({"inbound":["tun-in"],"process_path_regex":patterns,"action":"route","outbound":action}));
+                }
             }
         }
         if r.app_mode == "include" {
@@ -222,7 +296,7 @@ pub fn build(input: ConfigInput<'_>) -> Result<Value, String> {
     let mut inbounds =
         vec![json!({"type":"mixed","tag":"mixed-in","listen":"127.0.0.1","listen_port":port})];
     match mode {
-        "proxy" => {}
+        "proxy" | "proxy-only" => {}
         "tun" => {
             inbounds.push(json!({"type":"tun","tag":"tun-in","interface_name":"AQQUMA","address":["172.19.0.1/30","fdfe:dcba:9876::1/126"],"mtu":1500,"auto_route":true,"strict_route":true,"stack":"system"}));
         }

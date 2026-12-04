@@ -114,7 +114,9 @@ try {
   assert.equal(environment.version, version);
   original = await invoke("get_state");
   assert.equal(original.preferences.sendDiagnostics, false);
-  await assert.rejects(() => invoke("set_diagnostics_enabled", { enabled: true }));
+  await assert.rejects(() =>
+    invoke("set_diagnostics_enabled", { enabled: true }),
+  );
   await assert.rejects(() => invoke("send_diagnostics"));
   assert.equal(
     original.subscription,
@@ -199,13 +201,10 @@ try {
     }
     assert.ok(blocked, command + " blocked in preview");
   }
-  let invalid = false;
-  try {
-    await invoke("set_update_channel", { repository: "https://evil.test/a" });
-  } catch {
-    invalid = true;
-  }
-  assert.ok(invalid);
+  await assert.rejects(() =>
+    invoke("set_update_channel", { repository: "https://evil.test/a" }),
+  );
+  await assert.rejects(() => invoke("local_proxy_access"));
   await invoke("save_preferences", {
     preferences: {
       ...original.preferences,
@@ -383,7 +382,7 @@ try {
       "Core versions and compiled GitHub channel via Rust IPC",
       "Preview blocks all network update and installation commands",
       "Diagnostics default off and collection and upload blocked in preview",
-      "Invalid GitHub channel rejected and update preferences roundtrip",
+      "Compiled GitHub channel is read-only, and update preferences roundtrip",
       "No JavaScript errors",
     ],
     networkChanges: false,

@@ -723,6 +723,7 @@ fn make_server(raw: &str, name: &str, mut outbound: Value) -> Server {
         ping_jitter: None,
         ping_failures: 0,
         ping_updated_at: None,
+        exit_check: None,
         load: None,
         is_auto: false,
         provider_json: false,

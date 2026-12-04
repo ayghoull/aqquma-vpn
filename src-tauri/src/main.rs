@@ -58,6 +58,15 @@ pub struct AppState {
 async fn get_state(state: State<'_, AppState>) -> Result<Snapshot, String> {
     Ok(state.engine.lock().await.snapshot())
 }
+
+#[tauri::command]
+async fn local_proxy_access(state: State<'_, AppState>) -> Result<core::LocalProxy, String> {
+    let engine = state.engine.lock().await;
+    engine
+        .local_proxy
+        .clone()
+        .ok_or_else(|| "Включите подключение в режиме «Только прокси»".into())
+}
 #[tauri::command]
 fn preview_sound(profile: String, connected: bool) -> Result<(), String> {
     if sound::samples(&profile, connected).is_none() {
@@ -279,8 +288,20 @@ async fn save_preferences(
     if !["teal", "blue", "violet", "rose", "amber", "lime"].contains(&preferences.accent.as_str()) {
         return Err("Неизвестный цветовой акцент".into());
     }
-    if !["proxy", "tun"].contains(&preferences.mode.as_str()) {
+    if !["proxy", "tun", "proxy-only"].contains(&preferences.mode.as_str()) {
         return Err("Неизвестный режим".into());
+    }
+    if !["subscription", "latency", "location"].contains(&preferences.server_sort.as_str())
+        || preferences.favorites.len() > 128
+        || preferences.favorites.iter().any(|id| {
+            id.is_empty()
+                || id.len() > 64
+                || !id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        })
+    {
+        return Err("Некорректные настройки списка серверов".into());
     }
     let _op = state.operation.lock().await;
     let mut e = state.engine.lock().await;
@@ -317,22 +338,44 @@ async fn save_preferences(
     Ok(e.snapshot())
 }
 #[tauri::command]
-async fn measure_servers(state: State<'_, AppState>) -> Result<Snapshot, String> {
+async fn measure_servers(
+    server_id: Option<String>,
+    check_exit: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<Snapshot, String> {
     let _guard = state.latency_lock.lock().await;
-    latency::measure(state.engine.clone()).await?;
+    latency::measure(
+        state.engine.clone(),
+        server_id.as_deref(),
+        check_exit.unwrap_or(false),
+    )
+    .await?;
     Ok(state.engine.lock().await.snapshot())
 }
 #[tauri::command]
 async fn update_routing(state: State<'_, AppState>) -> Result<String, String> {
     let _op = state.operation.lock().await;
-    // A fixed first-party endpoint; arbitrary rule/config URLs never reach the core.
+    if state
+        .engine
+        .lock()
+        .await
+        .app
+        .config()
+        .identifier
+        .ends_with(".preview")
+    {
+        return Err("В предпросмотре используется встроенный набор правил".into());
+    }
+    let repository = updates::update_channel()?.repository;
     let r = subscription::http_client()?
-        .get("https://aqquma.online/desktop/routing-v1.json")
+        .get(format!(
+            "https://raw.githubusercontent.com/{repository}/main/src-tauri/routing-presets.json"
+        ))
         .send()
         .await
         .map_err(|_| "Не удалось связаться с сервером маршрутизации")?;
     if !r.status().is_success() {
-        return Err("Пакет маршрутизации для ПК ещё не опубликован на сервере AQQUMA. Встроенные правила продолжают работать.".into());
+        return Err("Не удалось загрузить пакет маршрутизации AQQUMA".into());
     }
     let bytes = subscription::bounded_body(r).await?;
     let catalog: routing::Catalog = serde_json::from_slice(&bytes)
@@ -340,13 +383,15 @@ async fn update_routing(state: State<'_, AppState>) -> Result<String, String> {
     routing::validate_catalog(&catalog)?;
     let mut e = state.engine.lock().await;
     let version = catalog.version.clone();
-    let path = e.dir.join("routing.json");
-    std::fs::write(path, &bytes).map_err(|_| "Не удалось сохранить маршрутизацию")?;
+    if e.catalog == catalog {
+        return Ok(version);
+    }
+    storage::save_catalog(&e.dir, &catalog)?;
+    e.catalog = catalog;
     let connected = e.status == "connected";
     if connected {
         e.stop().await?;
     }
-    e.catalog = catalog;
     if connected {
         if let Some(id) = e.selected.clone() {
             e.connect(&id, state.engine.clone()).await?;
@@ -468,6 +513,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_state,
+            local_proxy_access,
             preview_sound,
             connect_server,
             disconnect,
@@ -490,7 +536,6 @@ fn main() {
             updates::install_core_update,
             updates::restore_bundled_core,
             updates::update_channel,
-            updates::set_update_channel,
             updates::check_app_update,
             updates::install_app_update
         ])

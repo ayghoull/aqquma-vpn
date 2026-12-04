@@ -517,28 +517,10 @@ pub fn validate_repository(repository: &str) -> Result<(), String> {
     Ok(())
 }
 #[tauri::command]
-pub async fn update_channel(state: State<'_, AppState>) -> Result<Channel, String> {
-    let e = state.engine.lock().await;
-    Ok(std::fs::read(e.dir.join("update-channel.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_else(|| {
-            serde_json::from_str(include_str!("../../docs/update-channel.json")).unwrap_or_default()
-        }))
-}
-#[tauri::command]
-pub async fn set_update_channel(
-    repository: String,
-    state: State<'_, AppState>,
-) -> Result<Channel, String> {
-    validate_repository(&repository)?;
-    let channel = Channel { repository };
-    let e = state.engine.lock().await;
-    std::fs::write(
-        e.dir.join("update-channel.json"),
-        serde_json::to_vec(&channel).unwrap(),
-    )
-    .map_err(|_| "Не удалось сохранить канал обновлений")?;
+pub fn update_channel() -> Result<Channel, String> {
+    let channel: Channel = serde_json::from_str(include_str!("../../docs/update-channel.json"))
+        .map_err(|_| "Неверная конфигурация канала обновлений")?;
+    validate_repository(&channel.repository)?;
     Ok(channel)
 }
 #[derive(Serialize)]
@@ -551,18 +533,8 @@ pub struct AppUpdateInfo {
 }
 async fn app_update(state: &AppState) -> Result<Option<tauri_plugin_updater::Update>, String> {
     ensure_native(state).await?;
-    let (app, repository) = {
-        let e = state.engine.lock().await;
-        let channel: Channel = std::fs::read(e.dir.join("update-channel.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_else(|| {
-                serde_json::from_str(include_str!("../../docs/update-channel.json"))
-                    .unwrap_or_default()
-            });
-        (e.app.clone(), channel.repository)
-    };
-    validate_repository(&repository)?;
+    let repository = update_channel()?.repository;
+    let app = state.engine.lock().await.app.clone();
     let endpoint = format!("https://github.com/{repository}/releases/latest/download/latest.json")
         .parse()
         .map_err(|_| "Неверный канал обновлений")?;

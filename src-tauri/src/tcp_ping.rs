@@ -93,20 +93,30 @@ pub async fn measure(server: &Server) -> Measurement {
     measure_on(server, &ProbeNetwork::discover()).await
 }
 
-pub async fn measure_on(server: &Server, network: &ProbeNetwork) -> Measurement {
+#[cfg(test)]
+async fn measure_on(server: &Server, network: &ProbeNetwork) -> Measurement {
     let Some((host, port)) = endpoint(server) else {
         return summarize(vec![], 3, "tcp");
     };
+    measure_peer(&host, port, server.provider_json, network).await
+}
+
+pub async fn measure_peer(
+    host: &str,
+    port: u16,
+    public_only: bool,
+    network: &ProbeNetwork,
+) -> Measurement {
     let addresses = tokio::time::timeout(
         Duration::from_secs(3),
-        tokio::net::lookup_host((host.as_str(), port)),
+        tokio::net::lookup_host((host, port)),
     )
     .await;
     let Ok(Ok(addresses)) = addresses else {
         return summarize(vec![], 3, "tcp");
     };
-    let addresses: Vec<_> = addresses.collect();
-    if server.provider_json && !crate::subscription::public_endpoints(&addresses) {
+    let addresses: Vec<_> = addresses.take(65).collect();
+    if public_only && !crate::subscription::public_endpoints(&addresses) {
         return summarize(vec![], 3, "tcp");
     }
     let mut values = vec![];

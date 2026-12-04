@@ -6,14 +6,11 @@ export function pingClass(s: Server) {
   return s.pingQuality === "bad" || s.ping >= 250 ? "ping-bad" : "ping-medium";
 }
 export function pingDescription(s: Server) {
+  const method = s.isAuto
+    ? "TCP до узлов группы напрямую"
+    : "TCP до узла напрямую";
   if (s.ping === null)
-    return s.pingUpdatedAt ? "Сервер не ответил" : "Пинг не измерен";
-  const method =
-    s.latencyKind === "quic"
-      ? "QUIC / HTTPS"
-      : s.latencyKind === "proxy"
-        ? "HTTPS"
-        : "TCP";
+    return `${method} · ${s.pingUpdatedAt ? "нет ответа" : "пинг не измерен"}`;
   const quality =
     {
       "ping-good":
@@ -24,5 +21,5 @@ export function pingDescription(s: Server) {
       "ping-bad": "Нестабильный",
       unknown: "",
     }[pingClass(s)] || "";
-  return `${method}: ${s.ping} мс · ${quality}${s.pingJitter != null ? ` · разброс ${s.pingJitter} мс` : ""}${s.pingFailures ? ` · без ответа ${s.pingFailures}/3` : ""}`;
+  return `${method} · ${s.ping} мс · ${quality}${s.pingJitter != null ? ` · разброс ${s.pingJitter} мс` : ""}${s.pingFailures ? ` · без ответа ${s.pingFailures}/3` : ""}`;
 }

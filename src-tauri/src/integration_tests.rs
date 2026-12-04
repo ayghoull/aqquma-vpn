@@ -196,7 +196,7 @@ fn all_protocols_and_route_modes_pass_real_core_check() {
     for uri in ["hysteria2://user:pass@vpn.example.com?sni=example.com#Finland","hy2://secret@vpn.example.com:443,2000-2010?sni=example.com&obfs=salamander&obfs-password=mask&hop-interval=10&upmbps=50&downmbps=100#Finland","hy2://secret@vpn.example.com?sni=example.com&obfs=gecko&obfs-password=mask#Germany"] {servers.push(subscription::parse_link(uri).unwrap());}
     let dir = scratch();
     let config_path = dir.join("config.json");
-    for mode in ["proxy", "tun"] {
+    for mode in ["proxy", "proxy-only", "tun"] {
         for preset in ["smart", "blocked", "global"] {
             for block_ads in [false, true] {
                 let config = routing::build(routing::ConfigInput {
@@ -277,6 +277,78 @@ impl Drop for RunningCore {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+#[tokio::test]
+async fn local_proxy_mode_requires_the_generated_password() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let dir = scratch();
+    let remote = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = remote.local_addr().unwrap();
+    let target = tokio::spawn(async move {
+        let (mut client, _) = remote.accept().await.unwrap();
+        let mut request = [0; 1024];
+        assert!(client.read(&mut request).await.unwrap() > 0);
+        client
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+            .await
+            .unwrap();
+    });
+
+    let profile = subscription::parse_link("trojan://fixture@vpn.example.com:443#Fixture").unwrap();
+    let proxy_port = free_port();
+    let api_port = free_port();
+    let secret = "local-proxy-test";
+    let mut config = routing::build(routing::ConfigInput {
+        servers: std::slice::from_ref(&profile),
+        selected: &profile.id,
+        mode: "proxy-only",
+        routing: &Routing {
+            preset: "global".into(),
+            ..Default::default()
+        },
+        catalog: &Catalog::default(),
+        data: &root().join("binaries/geodata"),
+        proxy_port,
+        api_port,
+        secret,
+    })
+    .unwrap();
+    let access = crate::core::LocalProxy::configure(&mut config, proxy_port);
+    assert_eq!(config["inbounds"].as_array().unwrap().len(), 1);
+    let process =
+        crate::latency::ProbeSession::launch(&binary(), &dir, config, api_port, secret.into())
+            .await
+            .unwrap();
+    let proxy = reqwest::Proxy::http(format!("http://{}", access.address)).unwrap();
+    let url = format!("http://{address}/");
+    let client = |proxy| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .proxy(proxy)
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap()
+    };
+    let rejected = client(proxy.clone()).get(&url).send().await.unwrap();
+    assert_eq!(
+        rejected.status(),
+        reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED
+    );
+    let response = client(proxy.basic_auth(access.username, &access.password))
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(response, "OK");
+    target.await.unwrap();
+    drop(process);
+    clean(&dir);
 }
 
 #[test]
@@ -536,13 +608,24 @@ fn application_routing_reaches_the_core_config() {
     for mode in ["include", "exclude", "rules"] {
         let r = Routing {
             app_mode: mode.into(),
-            apps: vec![crate::model::Application {
-                name: "Browser".into(),
-                path: "C:\\Program Files\\Browser (Stable)\\browser.exe".into(),
-                source: "path".into(),
-                action: "proxy".into(),
-                icon: None,
-            }],
+            apps: vec![
+                crate::model::Application {
+                    name: "Browser".into(),
+                    path: "C:\\Program Files\\Browser (Stable)\\browser.exe".into(),
+                    source: "path".into(),
+                    action: "proxy".into(),
+                    match_by_name: false,
+                    icon: None,
+                },
+                crate::model::Application {
+                    name: "Any Browser".into(),
+                    path: "C:\\Temp\\browser.exe".into(),
+                    source: "path".into(),
+                    action: "direct".into(),
+                    match_by_name: true,
+                    icon: None,
+                },
+            ],
             ..Default::default()
         };
         let c = routing::build(routing::ConfigInput {
@@ -570,6 +653,19 @@ fn application_routing_reaches_the_core_config() {
         assert!(regex.starts_with("(?i)^C:"));
         assert!(regex.contains("\\(Stable\\)"));
         assert!(regex.ends_with("\\.exe$"));
+        let app_rules: Vec<_> = rules
+            .iter()
+            .filter(|rule| rule.get("process_path_regex").is_some())
+            .collect();
+        let basename_rule = app_rules.last().unwrap();
+        assert_eq!(
+            basename_rule["process_path_regex"][0],
+            r"(?i)[/\\]browser\.exe$"
+        );
+        assert_eq!(
+            basename_rule["outbound"],
+            if mode == "include" { "proxy" } else { "direct" }
+        );
         let self_rule = rules
             .iter()
             .find(|r| {

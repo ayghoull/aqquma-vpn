@@ -90,6 +90,7 @@ pub async fn pick() -> Result<Vec<Application>, String> {
                 path,
                 source: "path".into(),
                 action: "proxy".into(),
+                match_by_name: false,
                 icon: None,
             })
         })

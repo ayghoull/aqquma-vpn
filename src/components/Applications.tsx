@@ -320,7 +320,7 @@ export default function Applications({
   onEnableTun,
 }: {
   routing: Routing;
-  mode: "proxy" | "tun";
+  mode: import("../lib/types").ConnectionMode;
   busy: boolean;
   onChange: (r: Routing) => void;
   onEnableTun: () => void;
@@ -340,6 +340,24 @@ export default function Applications({
             <div className="configured-app-name">
               <strong title={a.name}>{a.name}</strong>
               <small title={a.path}>{a.path.split(/[\\/]/).pop()}</small>
+              <button
+                type="button"
+                className="text-button app-match"
+                disabled={busy}
+                aria-pressed={a.matchByName ?? false}
+                aria-label={`Совпадение по имени · ${a.name}`}
+                onClick={() =>
+                  edit(
+                    routing.apps.map((app) =>
+                      key(app) === key(a)
+                        ? { ...app, matchByName: !a.matchByName }
+                        : app,
+                    ),
+                  )
+                }
+              >
+                {a.matchByName ? "По имени EXE" : "По полному пути"}
+              </button>
             </div>
             <div className="app-action" aria-label={"Маршрут " + a.name}>
               {(

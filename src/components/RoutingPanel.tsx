@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { Check, Plus, RefreshCw, Trash2 } from "lucide-react";
-import type { CustomRule, Routing } from "../lib/types";
+import type {
+  ConnectionMode,
+  CustomRule,
+  NetworkReport,
+  Routing,
+} from "../lib/types";
 import { Select, Toggle } from "./Controls";
 import Applications from "./Applications";
 const scenarios = [
@@ -37,14 +42,18 @@ function editable(routing: Routing): Routing {
 export default function RoutingPanel({
   routing,
   mode,
+  network,
+  catalogVersion,
   busy,
   onApply,
   onUpdate,
 }: {
   routing: Routing;
-  mode: "proxy" | "tun";
+  mode: ConnectionMode;
+  network: NetworkReport | null;
+  catalogVersion: string;
   busy: boolean;
-  onApply: (r: Routing, mode?: "proxy" | "tun") => Promise<unknown>;
+  onApply: (r: Routing, mode?: ConnectionMode) => Promise<unknown>;
   onUpdate: () => void;
 }) {
   const [draft, setDraft] = useState(() => editable(routing)),
@@ -94,6 +103,22 @@ export default function RoutingPanel({
           </section>
           <section className="routing-card">
             <div className="setting-row">
+              <div>
+                <strong>Локальные адреса напрямую</strong>
+                <p>
+                  Разрешить доступ к частным адресам для трафика, который
+                  обрабатывает клиент.
+                </p>
+              </div>
+              <Toggle
+                label="Доступ к локальной сети"
+                on={draft.allowLan ?? true}
+                onClick={() =>
+                  setDraft((r) => ({ ...r, allowLan: !(r.allowLan ?? true) }))
+                }
+              />
+            </div>
+            <div className="setting-row">
               <strong>Реклама и трекеры</strong>
               <Toggle
                 label="Блокировать рекламу и трекеры"
@@ -107,6 +132,11 @@ export default function RoutingPanel({
               <RefreshCw size={18} />
               Обновить наборы правил
             </button>
+            {catalogVersion && (
+              <span className="routing-catalog-version">
+                Набор {catalogVersion}
+              </span>
+            )}
           </section>
         </div>
         <Applications
@@ -117,6 +147,54 @@ export default function RoutingPanel({
           onEnableTun={() => onApply(draft, "tun")}
         />
       </div>
+      {network && (
+        <details className="routing-card network-report">
+          <summary>Применённые DNS и маршруты</summary>
+          <dl>
+            {network.dns.map((dns) => (
+              <div key={dns.tag}>
+                <dt>
+                  {dns.tag === network.bootstrapDns
+                    ? "Адрес VPN-сервера"
+                    : dns.tag === "regional"
+                      ? "Региональный DNS"
+                      : "DNS через VPN"}
+                  {dns.tag === network.defaultDns ? " · основной" : ""}
+                </dt>
+                <dd>
+                  <code>{dns.server}</code> ·{" "}
+                  {dns.kind === "https" ? "DoH" : dns.kind.toUpperCase()} ·{" "}
+                  {dns.viaProxy ? "через VPN" : "напрямую"}
+                </dd>
+              </div>
+            ))}
+            <div>
+              <dt>Маршрут по умолчанию</dt>
+              <dd>
+                {network.defaultOutbound === "proxy" ? "Через VPN" : "Напрямую"}
+              </dd>
+            </div>
+            <div>
+              <dt>Правило для частных адресов</dt>
+              <dd>{network.lanDirect ? "Напрямую" : "Блокировать"}</dd>
+            </div>
+            <div>
+              <dt>Стратегия DNS</dt>
+              <dd>
+                {network.ipStrategy === "prefer_ipv4"
+                  ? "Предпочитать IPv4"
+                  : network.ipStrategy || "По умолчанию"}
+              </dd>
+            </div>
+            <div>
+              <dt>Активные правила</dt>
+              <dd>
+                {network.routeRules} · геонаборов {network.ruleSets}
+              </dd>
+            </div>
+          </dl>
+        </details>
+      )}
       <section className="routing-card domain-card">
         <div className="section-heading">
           <h2>Сайты и сети</h2>

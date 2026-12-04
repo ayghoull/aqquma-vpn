@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Check, Download, Loader2, RefreshCw, Undo2 } from "lucide-react";
+import { Download, Loader2, RefreshCw, Undo2 } from "lucide-react";
 import { call, native } from "../lib/api";
 import type { Preferences, Snapshot } from "../lib/types";
 import { Toggle } from "./Controls";
@@ -46,8 +46,6 @@ export default function UpdateSettings({
     },
   ]);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
-  const [repository, setRepository] = useState("");
-  const [savedRepository, setSavedRepository] = useState("");
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
@@ -56,16 +54,9 @@ export default function UpdateSettings({
   useEffect(() => {
     if (!native) return;
     let disposed = false;
-    Promise.all([
-      call<CoreInfo[]>("core_versions"),
-      call<{ repository: string }>("update_channel"),
-    ])
-      .then(([versions, channel]) => {
-        if (!disposed) {
-          setCores(versions);
-          setRepository(channel.repository);
-          setSavedRepository(channel.repository);
-        }
+    call<CoreInfo[]>("core_versions")
+      .then((versions) => {
+        if (!disposed) setCores(versions);
       })
       .catch((e) => {
         if (!disposed) {
@@ -147,7 +138,7 @@ export default function UpdateSettings({
                     : c.latest
                       ? "Последняя стабильная версия"
                       : c.kind === "xray"
-                        ? "Транспорт XHTTP"
+                        ? "VLESS / REALITY, XHTTP и Авто"
                         : "Туннель и основные протоколы")}
               </p>
             </div>
@@ -209,7 +200,7 @@ export default function UpdateSettings({
           </h2>
           <button
             className="button button-subtle"
-            disabled={!!busy || !native || !savedRepository}
+            disabled={!!busy || !native}
             onClick={() =>
               run("app-check", async () => {
                 const result = await call<AppInfo>("check_app_update");
@@ -281,46 +272,6 @@ export default function UpdateSettings({
             <i style={{ width: `${progress}%` }} />
           </div>
         )}
-        <div className="update-channel">
-          <input
-            aria-label="GitHub-репозиторий обновлений"
-            placeholder="владелец/aqquma-vpn"
-            value={repository}
-            onChange={(e) => setRepository(e.target.value)}
-            spellCheck={false}
-          />
-          <button
-            className="button button-subtle"
-            disabled={
-              !!busy || !native || !repository || repository === savedRepository
-            }
-            onClick={() =>
-              run("channel", async () => {
-                const channel = await call<{ repository: string }>(
-                  "set_update_channel",
-                  {
-                    repository: repository
-                      .trim()
-                      .replace(/^https:\/\/github\.com\//, "")
-                      .replace(/\/$/, ""),
-                  },
-                );
-                setRepository(channel.repository);
-                setSavedRepository(channel.repository);
-                setAppInfo(null);
-                setMessage("Канал обновлений сохранён");
-              })
-            }
-          >
-            <Check size={18} /> Сохранить
-          </button>
-        </div>
-        <p className="update-status">
-          {savedRepository
-            ? `GitHub · ${savedRepository}`
-            : "Укажи репозиторий с выпусками AQQUMA VPN"}
-          . Устанавливаются только обновления с подписью AQQUMA.
-        </p>
       </section>
       {message && (
         <p role="status" className={`update-status ${error ? "error" : ""}`}>

@@ -9,7 +9,7 @@ use crate::{
 use futures_util::{stream, StreamExt};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
@@ -176,14 +176,18 @@ async fn pin_probe_endpoints(servers: &mut [Server], network: &ProbeNetwork) -> 
         addresses
     })
     .await?;
-    for server in servers
-        .iter_mut()
-        .filter(|server| !server.provider_json && !server.is_auto)
-    {
+    for server in servers.iter_mut().filter(|server| {
+        !server.provider_json
+            && !server.is_auto
+            && !crate::hybrid::tcp_reality_uses_xray(&server.outbound)
+    }) {
         let (host, port) = tcp_ping::endpoint(server).ok_or("Нет адреса проверки")?;
         let addresses = time::timeout(Duration::from_secs(3), lookup_probe_host(&host, port))
             .await
             .unwrap_or_default();
+        if !crate::subscription::public_endpoints(&addresses) {
+            return Err("Нет публичного адреса проверки".into());
+        }
         let address = addresses
             .into_iter()
             .filter(|address| network.supports(address.ip()))
@@ -191,7 +195,11 @@ async fn pin_probe_endpoints(servers: &mut [Server], network: &ProbeNetwork) -> 
             .ok_or("Нет доступного адреса проверки")?;
         // TLS server_name and XHTTP Host belong to the imported profile and
         // preserve the original hostname when the network destination is IP.
-        server.outbound["server"] = json!(address.ip().to_canonical());
+        if let Some(peer) = server.xray.pointer_mut("/settings/vnext/0/address") {
+            *peer = json!(address.ip().to_canonical());
+        } else {
+            server.outbound["server"] = json!(address.ip().to_canonical());
+        }
     }
     Ok(())
 }
@@ -217,7 +225,7 @@ fn bind_sing_box_peers(servers: &mut [Server], network: &ProbeNetwork) -> Result
     Ok(())
 }
 
-pub async fn measure(shared: Shared) -> Result<(), String> {
+pub async fn measure(shared: Shared, id: Option<&str>, check_exit: bool) -> Result<(), String> {
     let (servers, dir, generation) = {
         let e = shared.lock().await;
         if e.app.config().identifier.ends_with(".preview") {
@@ -227,15 +235,24 @@ pub async fn measure(shared: Shared) -> Result<(), String> {
             return Ok(());
         };
         (
-            sub.servers.clone(),
+            sub.servers
+                .iter()
+                .filter(|server| id.is_none_or(|id| id == server.id))
+                .cloned()
+                .collect::<Vec<_>>(),
             e.dir.clone(),
             e.subscription_generation,
         )
     };
     let binary = core::Engine::binary();
-    let count = servers.len();
+    let exits: Vec<_> = servers
+        .iter()
+        .filter(|server| check_exit || server.is_auto || server.outbound["type"] == "hysteria2")
+        .cloned()
+        .collect();
+    let count = exits.len();
     let mut complete = 0;
-    let work = measure_profiles(servers, &dir, &binary, BATCH_BUDGET, |id, measurement| {
+    let work = measure_exits(exits, &dir, &binary, BATCH_BUDGET, |id, measurement| {
         complete += 1;
         let complete = complete;
         let shared = shared.clone();
@@ -250,7 +267,10 @@ pub async fn measure(shared: Shared) -> Result<(), String> {
                 .as_mut()
                 .and_then(|s| s.servers.iter_mut().find(|s| s.id == id))
             {
-                measurement.apply(server);
+                server.exit_check = Some(crate::model::ExitCheck {
+                    checked_at: crate::model::now(),
+                    delay_ms: measurement.ping,
+                });
             }
             if complete == 1 || complete % 6 == 0 || complete == count {
                 e.emit();
@@ -261,10 +281,86 @@ pub async fn measure(shared: Shared) -> Result<(), String> {
     run_while_current(
         generation,
         || async { shared.lock().await.subscription_generation },
-        work,
+        async {
+            tokio::join!(publish_tcp(shared.clone(), &servers, generation), work);
+        },
     )
     .await;
     Ok(())
+}
+
+fn tcp_peers(server: &Server) -> Vec<(String, u16)> {
+    if !server.is_auto {
+        return tcp_ping::endpoint(server).into_iter().collect();
+    }
+    server.xray_group["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|member| {
+            let host = member["server"]
+                .as_str()?
+                .trim_matches(['[', ']'])
+                .to_owned();
+            let port = u16::try_from(member["server_port"].as_u64()?).ok()?;
+            (port != 0).then_some((host, port))
+        })
+        .collect()
+}
+
+async fn publish_tcp(shared: Shared, servers: &[Server], generation: u64) {
+    let results = tcp_baselines(servers, &ProbeNetwork::discover(), BATCH_BUDGET, true).await;
+    let mut engine = shared.lock().await;
+    if engine.subscription_generation != generation {
+        return;
+    }
+    if let Some(sub) = engine.secret.subscription.as_mut() {
+        for server in &mut sub.servers {
+            if let Some(measurement) = results.get(&server.id) {
+                measurement.apply(server);
+            }
+        }
+        engine.emit();
+    }
+}
+
+async fn tcp_baselines(
+    servers: &[Server],
+    network: &ProbeNetwork,
+    budget: Duration,
+    public_only: bool,
+) -> HashMap<String, Measurement> {
+    let plan: Vec<_> = servers
+        .iter()
+        .map(|server| (&server.id, tcp_peers(server)))
+        .collect();
+    let peers: HashSet<_> = plan
+        .iter()
+        .flat_map(|(_, peers)| peers.iter().cloned())
+        .collect();
+    let mut pending = stream::iter(peers)
+        .map(|(host, port)| async move {
+            let measurement = tcp_ping::measure_peer(&host, port, public_only, network).await;
+            ((host, port), measurement)
+        })
+        .buffer_unordered(TCP_CONCURRENCY);
+    let deadline = Instant::now() + budget;
+    let mut results = HashMap::new();
+    while let Ok(Some((peer, measurement))) = time::timeout_at(deadline, pending.next()).await {
+        results.insert(peer, measurement);
+    }
+    plan.into_iter()
+        .map(|(id, peers)| {
+            let best = peers
+                .iter()
+                .filter_map(|peer| results.get(peer))
+                .filter(|value| value.ping.is_some())
+                .min_by_key(|value| value.ping)
+                .cloned()
+                .unwrap_or_else(|| tcp_ping::summarize(vec![], 3, "tcp"));
+            (id.clone(), best)
+        })
+        .collect()
 }
 
 async fn run_while_current<F, G, W>(generation: u64, mut read_generation: F, work: W)
@@ -305,13 +401,11 @@ async fn proxy_samples(
     tcp_ping::summarize(values, 3, kind)
 }
 
-fn measurement_kind(server: &Server) -> &'static str {
-    if server.is_auto {
-        "proxy"
-    } else if server.outbound["type"] == "hysteria2" {
+fn exit_kind(server: &Server) -> &'static str {
+    if server.outbound["type"] == "hysteria2" {
         "quic"
     } else {
-        "tcp"
+        "proxy"
     }
 }
 
@@ -345,7 +439,7 @@ async fn proxy_measurement(
     .await
 }
 
-async fn measure_profiles<F, G>(
+async fn measure_exits<F, G>(
     servers: Vec<Server>,
     dir: &Path,
     binary: &Path,
@@ -357,32 +451,22 @@ async fn measure_profiles<F, G>(
 {
     let mut unfinished: HashMap<_, _> = servers
         .iter()
-        .map(|server| (server.id.clone(), measurement_kind(server)))
+        .map(|server| (server.id.clone(), exit_kind(server)))
         .collect();
-    let (tcp, proxied): (Vec<_>, Vec<_>) = servers
-        .into_iter()
-        .partition(|server| measurement_kind(server) == "tcp");
     let client = core::api_client().ok();
     let network = &ProbeNetwork::discover();
     {
-        let tcp = stream::iter(tcp)
-            .map(|server| async move {
-                let result = tcp_ping::measure_on(&server, network).await;
-                (server.id, result)
-            })
-            .buffer_unordered(TCP_CONCURRENCY);
-        let proxy = stream::iter(proxied)
+        let mut pending = stream::iter(servers)
             .map(|server| {
                 let client = client.as_ref();
                 async move {
-                    let kind = measurement_kind(&server);
+                    let kind = exit_kind(&server);
                     let result =
                         proxy_measurement(&server, kind, dir, binary, client, network).await;
                     (server.id, result)
                 }
             })
             .buffer_unordered(PROXY_CONCURRENCY);
-        let mut pending = stream::select(tcp, proxy);
         let deadline = time::sleep(budget);
         tokio::pin!(deadline);
         loop {
@@ -433,17 +517,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn broken_quic_launcher_leaves_tcp_available() {
+    async fn profiles_with_the_same_peer_share_tcp_independently_of_exit_failure() {
         let dir = Scratch::new();
-        let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let quic_tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let tcp = loopback_profile("trojan", &tcp_listener);
-        let mut quic = loopback_profile("hy2", &quic_tcp_listener);
-        quic.ping = Some(25);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = loopback_profile("trojan", &listener);
+        let mut quic = loopback_profile("hy2", &listener);
+        let mut auto = tcp.clone();
+        auto.id = "auto-fixture".into();
+        auto.is_auto = true;
+        auto.xray_group = json!({"members":[
+            {"server":"127.0.0.1","server_port":listener.local_addr().unwrap().port()},
+            {"server":"127.0.0.1","server_port":listener.local_addr().unwrap().port()}
+        ]});
+        let baselines = tcp_baselines(
+            &[tcp.clone(), quic.clone(), auto.clone()],
+            &ProbeNetwork::discover(),
+            Duration::from_secs(3),
+            false,
+        )
+        .await;
+        for server in [&tcp, &quic, &auto] {
+            assert!(baselines[&server.id].ping.is_some());
+            assert_eq!(baselines[&server.id].ping, baselines[&tcp.id].ping);
+            assert_eq!(baselines[&server.id].failures, 0);
+        }
+        for _ in 0..3 {
+            time::timeout(Duration::from_secs(1), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        baselines[&quic.id].apply(&mut quic);
         let mut results = HashMap::new();
 
-        measure_profiles(
-            vec![quic.clone(), tcp.clone()],
+        measure_exits(
+            vec![quic.clone()],
             &dir.0,
             &dir.0.join("missing-core"),
             Duration::from_secs(3),
@@ -454,18 +562,15 @@ mod tests {
         )
         .await;
 
-        assert!(results[&tcp.id].ping.is_some());
-        assert_eq!(results[&tcp.id].kind, "tcp");
-        assert_eq!(results[&tcp.id].failures, 0);
-        results[&quic.id].apply(&mut quic);
-        assert_eq!(quic.ping, None);
-        assert_eq!(quic.ping_failures, 3);
-        assert_eq!(quic.latency_kind, "quic");
+        assert_eq!(results[&quic.id].ping, None);
+        assert_eq!(results[&quic.id].kind, "quic");
+        assert_eq!(quic.ping, baselines[&tcp.id].ping);
+        assert_eq!(quic.latency_kind, "tcp");
         assert!(
-            tokio::time::timeout(Duration::from_millis(30), quic_tcp_listener.accept())
+            tokio::time::timeout(Duration::from_millis(30), listener.accept())
                 .await
                 .is_err(),
-            "A UDP profile must not open TCP connections to its endpoint"
+            "Three samples are enough for profiles sharing one TCP endpoint"
         );
         assert!(!std::fs::read_dir(&dir.0).unwrap().any(|entry| {
             entry
@@ -484,7 +589,7 @@ mod tests {
         auto.is_auto = true;
         let mut results = HashMap::new();
 
-        measure_profiles(
+        measure_exits(
             vec![auto.clone()],
             &dir.0,
             &dir.0.join("missing-core"),
@@ -569,11 +674,11 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let profile = loopback_profile("trojan", &listener);
         let mut results = HashMap::new();
-        measure_profiles(
+        measure_exits(
             vec![profile.clone()],
             &dir.0,
             &dir.0.join("missing-core"),
-            Duration::from_millis(5),
+            Duration::ZERO,
             |id, measurement| {
                 results.insert(id, measurement);
                 future::ready(true)

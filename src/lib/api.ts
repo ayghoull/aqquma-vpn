@@ -18,11 +18,14 @@ export const empty: Snapshot = {
     autoCheckUpdates: true,
     autoUpdate: false,
     sendDiagnostics: false,
+    favorites: [],
+    serverSort: "subscription",
     soundProfile: "air",
     accent: "teal",
     routing: {
       preset: "smart",
       blockAds: false,
+      allowLan: true,
       custom: [],
       appMode: "off",
       apps: [],
@@ -46,6 +49,8 @@ export const empty: Snapshot = {
   },
   connectionGeneration: 0,
   logs: [],
+  network: null,
+  routingCatalogVersion: "",
 };
 export async function call<T = Snapshot>(
   command: string,

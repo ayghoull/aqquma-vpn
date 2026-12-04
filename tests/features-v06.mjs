@@ -19,7 +19,7 @@ await page.route("**/src/lib/api.ts*", async (route) => {
     response,
     body:
       body +
-      `\nfor(let i=0;i<demoServers.length;i++){const s=demoServers[i];s.ping=[80,81,400,null,null][i];s.pingQuality=['good','good','bad','',''][i];s.latencyKind='tcp';s.pingJitter=10;s.pingFailures=0;}\n`,
+      `\nfor(let i=0;i<demoServers.length;i++){const s=demoServers[i];s.ping=[80,81,400,null,null][i];s.pingQuality=['good','good','bad','',''][i];s.latencyKind='tcp';s.pingJitter=10;s.pingFailures=0;}demoServers[0].exitCheck={checkedAt:1,delayMs:247};demoServers[2].exitCheck={checkedAt:1,delayMs:null};\n`,
   });
 });
 try {
@@ -84,13 +84,35 @@ try {
   assert.equal(new Set(colors).size, 3);
   assert.match(
     await page.locator(".ping-good").getAttribute("title"),
-    /TCP: 80 мс.*Стабильный/,
+    /TCP до узла напрямую · 80 мс.*Стабильный/,
   );
   assert.match(
     await page.locator(".ping-medium").getAttribute("title"),
-    /TCP: 81 мс/,
+    /TCP до узла напрямую · 81 мс/,
   );
   checks.push("Green yellow red latency levels with TCP tooltip");
+  assert.equal(
+    await page.locator(".server-exit.reachable").innerText(),
+    "247 мс",
+  );
+  assert.equal(
+    await page.locator(".server-exit.unavailable").innerText(),
+    "n/a",
+  );
+  const first = page.locator(".server-row").first();
+  await first.getByRole("button", { name: /^Действия/ }).click();
+  assert.ok(
+    await first.getByRole("button", { name: "Проверить сервер" }).isVisible(),
+  );
+  await first.getByRole("button", { name: "В избранное", exact: true }).click();
+  const favorites = page.getByRole("button", { name: "Только избранные" });
+  await favorites.click();
+  assert.equal(await page.locator(".server-row").count(), 1);
+  assert.ok(await page.locator(".server-favorite").isVisible());
+  await favorites.click();
+  checks.push(
+    "TCP and HTTPS displayed independently, plus a server action menu and favorites",
+  );
   await page.screenshot({ path: path.join(out, "AQQUMA-VPN-v06-home.png") });
   await page.getByRole("button", { name: "Настройки", exact: true }).click();
   const tabs = page.getByRole("tablist", { name: "Разделы настроек" });
@@ -164,15 +186,9 @@ try {
     name: "Проверять обновления автоматически",
   });
   assert.equal(await check.getAttribute("aria-checked"), "true");
-  await app
-    .getByRole("textbox", { name: "GitHub-репозиторий обновлений" })
-    .fill("owner/aqquma-vpn");
-  assert.ok(
-    await app
-      .getByRole("button", { name: "Сохранить", exact: true })
-      .isDisabled(),
-  );
-  checks.push("GitHub channel, auto-check and opt-in idle auto-install");
+  assert.equal(await app.getByRole("textbox").count(), 0);
+  assert.equal(await app.getByText("ayghoull/aqquma-vpn").count(), 0);
+  checks.push("Fixed release channel, auto-check and opt-in idle auto-install");
   await page.screenshot({ path: path.join(out, "AQQUMA-VPN-v06-updates.png") });
   assert.deepEqual(errors, []);
   checks.push("No JavaScript errors");

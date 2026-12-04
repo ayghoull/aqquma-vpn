@@ -21,6 +21,8 @@ pub struct Server {
     pub ping_jitter: Option<u64>,
     #[serde(default)]
     pub ping_failures: u8,
+    #[serde(default)]
+    pub exit_check: Option<ExitCheck>,
     pub load: Option<u8>,
     #[serde(default)]
     pub is_auto: bool,
@@ -32,6 +34,12 @@ pub struct Server {
     pub outbound: Value,
     #[serde(skip_serializing, default)]
     pub xray: Value,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExitCheck {
+    pub checked_at: u64,
+    pub delay_ms: Option<u64>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +80,7 @@ pub struct CustomRule {
 pub struct Routing {
     pub preset: String,
     pub block_ads: bool,
+    pub allow_lan: bool,
     pub custom: Vec<CustomRule>,
     pub app_mode: String,
     pub apps: Vec<Application>,
@@ -81,6 +90,7 @@ impl Default for Routing {
         Self {
             preset: "smart".into(),
             block_ads: false,
+            allow_lan: true,
             custom: vec![],
             app_mode: "off".into(),
             apps: vec![],
@@ -95,6 +105,8 @@ pub struct Application {
     pub source: String,
     #[serde(default = "default_app_action")]
     pub action: String,
+    #[serde(default)]
+    pub match_by_name: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
 }
@@ -114,6 +126,8 @@ pub struct Preferences {
     pub auto_check_updates: bool,
     pub auto_update: bool,
     pub send_diagnostics: bool,
+    pub favorites: Vec<String>,
+    pub server_sort: String,
     pub sound_profile: String,
     pub accent: String,
     pub routing: Routing,
@@ -131,6 +145,8 @@ impl Default for Preferences {
             auto_check_updates: true,
             auto_update: false,
             send_diagnostics: false,
+            favorites: vec![],
+            server_sort: "subscription".into(),
             sound_profile: "air".into(),
             accent: "teal".into(),
             routing: Routing::default(),
@@ -164,6 +180,8 @@ pub struct Snapshot {
     pub user_location: Option<UserLocation>,
     pub connection_generation: u64,
     pub logs: Vec<LogEntry>,
+    pub network: Option<crate::routing::NetworkReport>,
+    pub routing_catalog_version: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

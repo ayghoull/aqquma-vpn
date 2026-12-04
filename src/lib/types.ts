@@ -13,6 +13,7 @@ export interface Server {
   pingJitter?: number | null;
   pingFailures?: number;
   pingUpdatedAt?: number | null;
+  exitCheck?: { checkedAt: number; delayMs: number | null } | null;
   load: number | null;
 }
 export interface Subscription {
@@ -34,6 +35,7 @@ export interface CustomRule {
 export interface Routing {
   preset: "smart" | "blocked" | "global";
   blockAds: boolean;
+  allowLan?: boolean;
   custom: CustomRule[];
   appMode: "off" | "include" | "exclude" | "rules";
   apps: Application[];
@@ -43,10 +45,11 @@ export interface Application {
   path: string;
   source: string;
   action?: "proxy" | "direct";
+  matchByName?: boolean;
   icon?: string;
 }
 export interface Preferences {
-  mode: "proxy" | "tun";
+  mode: ConnectionMode;
   autostart: boolean;
   startupToTray: boolean;
   connectOnAutostart: boolean;
@@ -56,9 +59,27 @@ export interface Preferences {
   autoCheckUpdates: boolean;
   autoUpdate: boolean;
   sendDiagnostics: boolean;
+  favorites: string[];
+  serverSort: "subscription" | "latency" | "location";
   soundProfile: "off" | "air" | "glass" | "digital" | "soft";
   accent: "teal" | "blue" | "violet" | "rose" | "amber" | "lime";
   routing: Routing;
+}
+export type ConnectionMode = "proxy" | "tun" | "proxy-only";
+export interface NetworkReport {
+  dns: { tag: string; kind: string; server: string; viaProxy: boolean }[];
+  defaultDns: string;
+  bootstrapDns: string;
+  ipStrategy: string;
+  defaultOutbound: string;
+  routeRules: number;
+  ruleSets: number;
+  lanDirect: boolean;
+}
+export interface LocalProxy {
+  address: string;
+  username: string;
+  password: string;
 }
 export interface LogEntry {
   time: number;
@@ -84,6 +105,8 @@ export interface Snapshot {
   userLocation: UserLocation | null;
   connectionGeneration: number;
   logs: LogEntry[];
+  network: NetworkReport | null;
+  routingCatalogVersion: string;
 }
 export interface UserLocation {
   lat: number;
