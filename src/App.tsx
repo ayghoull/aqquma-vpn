@@ -1044,6 +1044,32 @@ function MainApp() {
                               />
                             </div>
                           ))}
+                          <div className="setting-row">
+                            <div>
+                              <strong>Отправлять отчёты о сбоях</strong>
+                              <p>
+                                Версии, режим VPN и коды ошибок отправляются в закрытый
+                                журнал AQQUMA. Адреса, ссылки и ключи остаются на устройстве.
+                              </p>
+                            </div>
+                            <Toggle
+                              label="Отправлять отчёты о сбоях"
+                              disabled={working || !native || nativePreview !== false}
+                              on={state.preferences.sendDiagnostics}
+                              onClick={() => run("set_diagnostics_enabled", {
+                                enabled: !state.preferences.sendDiagnostics,
+                              })}
+                            />
+                          </div>
+                          {state.preferences.sendDiagnostics && (
+                            <button
+                              className="button button-subtle"
+                              disabled={working || !native || nativePreview !== false}
+                              onClick={() => run<void>("send_diagnostics", undefined, "Отчёт принят сервером")}
+                            >
+                              Отправить отчёт сейчас
+                            </button>
+                          )}
                         </section>
                         <div data-settings-group="updates">
                           <UpdateSettings state={state} save={save} />

@@ -17,6 +17,7 @@ export const empty: Snapshot = {
     autoReconnect: true,
     autoCheckUpdates: true,
     autoUpdate: false,
+    sendDiagnostics: false,
     soundProfile: "air",
     accent: "teal",
     routing: {
