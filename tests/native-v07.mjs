@@ -113,6 +113,9 @@ try {
   assert.equal(environment.preview, true, "Isolated preview identifier");
   assert.equal(environment.version, version);
   original = await invoke("get_state");
+  assert.equal(original.preferences.sendDiagnostics, false);
+  await assert.rejects(() => invoke("set_diagnostics_enabled", { enabled: true }));
+  await assert.rejects(() => invoke("send_diagnostics"));
   assert.equal(
     original.subscription,
     null,
@@ -379,6 +382,7 @@ try {
       "Five grouped settings tabs in actual WebView2",
       "Core versions and compiled GitHub channel via Rust IPC",
       "Preview blocks all network update and installation commands",
+      "Diagnostics default off and collection and upload blocked in preview",
       "Invalid GitHub channel rejected and update preferences roundtrip",
       "No JavaScript errors",
     ],

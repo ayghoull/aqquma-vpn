@@ -1,0 +1,25 @@
+[Unit]
+Description=AQQUMA VPN private diagnostics inbox
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 -B /usr/local/lib/aqquma-diagnostics/collector.py
+DynamicUser=yes
+StateDirectory=aqquma-diagnostics
+StateDirectoryMode=0700
+LoadCredential=upload.sha256:/etc/aqquma-diagnostics/upload.sha256
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+MemoryMax=64M
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

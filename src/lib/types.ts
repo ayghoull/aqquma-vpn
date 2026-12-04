@@ -55,6 +55,7 @@ export interface Preferences {
   autoReconnect: boolean;
   autoCheckUpdates: boolean;
   autoUpdate: boolean;
+  sendDiagnostics: boolean;
   soundProfile: "off" | "air" | "glass" | "digital" | "soft";
   accent: "teal" | "blue" | "violet" | "rose" | "amber" | "lime";
   routing: Routing;

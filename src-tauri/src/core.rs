@@ -42,6 +42,7 @@ pub struct Engine {
     api_port: u16,
     api_secret: String,
     logs: VecDeque<LogEntry>,
+    pub support_reports: crate::support_reports::Recorder,
     down: u64,
     up: u64,
     down_speed: u64,
@@ -96,6 +97,7 @@ impl Engine {
             api_port: 0,
             api_secret: String::new(),
             logs: VecDeque::new(),
+            support_reports: crate::support_reports::Recorder::default(),
             down: 0,
             up: 0,
             down_speed: 0,
@@ -174,8 +176,13 @@ impl Engine {
         if self.logs.len() >= 256 {
             self.logs.pop_front();
         }
+        let time = now();
+        if self.prefs.send_diagnostics {
+            self.support_reports
+                .record(time, connection_generation, level, &clean);
+        }
         let entry = LogEntry {
-            time: now(),
+            time,
             level: level.into(),
             message: clean,
             connection_generation,
@@ -473,7 +480,7 @@ impl Engine {
                 "Восстановление соединения через {} с",
                 delay.as_secs()
             ));
-            self.log("warn", reason);
+            self.log("warn", &format!("Восстановление: {reason}"));
             self.emit();
         } else {
             self.status = "error".into();
@@ -546,6 +553,9 @@ impl Engine {
                 }
                 .into(),
             );
+            if exited {
+                self.log("error", "Ядро неожиданно завершилось");
+            }
             self.emit();
             if exited && !expired && stopped {
                 self.queue_reconnect("Ядро завершилось: запланирован повторный запуск");
@@ -594,8 +604,11 @@ impl Engine {
         }
     }
     pub fn waiting_for_network(&mut self) {
-        self.connection_warning =
-            Some("Не удалось подтвердить доступ к сети. Проверим снова.".into());
+        let message = "Не удалось подтвердить доступ к сети. Проверим снова.";
+        if self.connection_warning.as_deref() != Some(message) {
+            self.log("warn", message);
+            self.connection_warning = Some(message.into());
+        }
         self.emit();
     }
     pub fn selected_removed(&mut self) {
@@ -627,12 +640,19 @@ impl Engine {
                 self.connection_warning = None;
                 self.remember_connected_server(id);
             } else if confirmed_failure {
+                if self.verified {
+                    self.log("warn", "Выход через выбранный сервер временно недоступен.");
+                }
                 self.verified = false;
                 self.connection_warning =
                     Some("Выход через выбранный сервер временно недоступен.".into());
             }
         }
         self.emit();
+    }
+
+    pub fn exit_verified(&self) -> bool {
+        self.verified
     }
 
     fn remember_connected_server(&mut self, id: &str) {

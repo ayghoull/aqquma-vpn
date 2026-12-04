@@ -16,6 +16,7 @@ mod routing;
 mod sound;
 mod storage;
 mod subscription;
+mod support_reports;
 mod tcp_ping;
 mod telemetry;
 mod tray;
@@ -48,6 +49,7 @@ pub struct AppState {
     operation: Mutex<()>,
     latency_lock: Mutex<()>,
     update_lock: Mutex<()>,
+    support_upload: Mutex<support_reports::Upload>,
     quitting: AtomicBool,
     close_to_tray: AtomicBool,
 }
@@ -266,7 +268,7 @@ async fn forget_subscription(state: State<'_, AppState>) -> Result<Snapshot, Str
 }
 #[tauri::command]
 async fn save_preferences(
-    preferences: Preferences,
+    mut preferences: Preferences,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<Snapshot, String> {
@@ -282,6 +284,8 @@ async fn save_preferences(
     }
     let _op = state.operation.lock().await;
     let mut e = state.engine.lock().await;
+    // Data sharing can be enabled only through its dedicated consent command.
+    preferences.send_diagnostics = e.prefs.send_diagnostics;
     let autostart_changed = preferences.autostart != e.prefs.autostart
         && !app.config().identifier.ends_with(".preview");
     if autostart_changed {
@@ -474,6 +478,8 @@ fn main() {
             measure_servers,
             update_routing,
             clear_logs,
+            support_reports::set_diagnostics_enabled,
+            support_reports::send_diagnostics,
             environment,
             restart_as_admin,
             window_control,
@@ -526,12 +532,14 @@ fn main() {
                 operation: Mutex::new(()),
                 latency_lock: Mutex::new(()),
                 update_lock: Mutex::new(()),
+                support_upload: Mutex::new(support_reports::Upload::default()),
                 quitting: AtomicBool::new(false),
                 close_to_tray: AtomicBool::new(close),
             });
             tray::setup(app.handle())?;
             health::spawn(app.handle().clone());
             updates::spawn(app.handle().clone());
+            support_reports::spawn(app.handle().clone());
             #[cfg(windows)]
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_icon(tauri::image::Image::from_bytes(include_bytes!(
