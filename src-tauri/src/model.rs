@@ -141,6 +141,7 @@ pub struct LogEntry {
     pub time: u64,
     pub level: String,
     pub message: String,
+    pub connection_generation: u64,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

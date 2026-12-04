@@ -1,6 +1,6 @@
 {
   "name": "aqquma-vpn",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,7 @@
     "desktop:build": "tauri build",
     "assets": "node scripts/globe-data.mjs",
     "core:download": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/download-core.ps1",
-    "test:ui": "node tests/ui-v05.mjs && node tests/features-v05.mjs && node tests/features-v06.mjs && node tests/stability-ui-v07.mjs && node tests/route-geometry-v07.mjs && node tests/session-ui-v07.mjs && node --test tests/tray-v08.mjs"
+    "test:ui": "node tests/ui-v05.mjs && node tests/features-v05.mjs && node tests/features-v06.mjs && node tests/stability-ui-v07.mjs && node tests/route-geometry-v07.mjs && node tests/session-ui-v07.mjs && node --test tests/tray-v08.mjs && node tests/journal.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",

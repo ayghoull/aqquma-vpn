@@ -47,6 +47,7 @@ import UpdateSettings from "./components/UpdateSettings";
 import { pingClass, pingDescription } from "./lib/ping";
 import RoutingPanel from "./components/RoutingPanel";
 import TrayPanel from "./components/TrayPanel";
+import JournalPanel from "./components/JournalPanel";
 import { ServerIcon, autoServerTitle } from "./components/ServerIcon";
 import { appVersion } from "./lib/version";
 const Globe = lazy(() => import("./components/Globe"));
@@ -748,56 +749,12 @@ function MainApp() {
                     />
                   )}
                   {page === "logs" && (
-                    <section className="content-page">
-                      <div className="page-heading">
-                        <h1>Журнал</h1>
-                      </div>
-                      <div className="console-heading">
-                        <span>
-                          <Terminal size={15} />
-                          {state.coreVersion}
-                        </span>
-                        <button
-                          className="text-button"
-                          disabled={working}
-                          onClick={() => run("clear_logs")}
-                        >
-                          <Trash2 size={13} />
-                          Очистить
-                        </button>
-                      </div>
-                      <div
-                        className="console"
-                        role="log"
-                        aria-label="Журнал ядра"
-                      >
-                        {state.logs.length ? (
-                          state.logs.map((l, i) => (
-                            <div
-                              className={`log-line log-${l.level}`}
-                              key={`${l.time}-${i}`}
-                            >
-                              <time>
-                                {new Date(l.time * 1000).toLocaleTimeString(
-                                  "ru-RU",
-                                )}
-                              </time>
-                              <span>{l.level.toUpperCase()}</span>
-                              <code>{l.message}</code>
-                            </div>
-                          ))
-                        ) : (
-                          <div className="console-empty">
-                            <Terminal size={25} />
-                            <p>
-                              События появятся при подключении.
-                              <br />
-                              Журнал хранится только в памяти.
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    </section>
+                    <JournalPanel
+                      key={state.connectionGeneration}
+                      state={state}
+                      busy={working}
+                      onClear={() => run("clear_logs")}
+                    />
                   )}
                   {page === "settings" && (
                     <section className="content-page settings-page">
