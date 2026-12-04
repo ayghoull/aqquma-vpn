@@ -128,6 +128,22 @@ export default function RoutingPanel({
                 }
               />
             </div>
+            <div className="setting-row">
+              <div>
+                <strong>Торренты напрямую</strong>
+                <p>
+                  BitTorrent и известные торрент-клиенты в TUN используют
+                  обычное подключение.
+                </p>
+              </div>
+              <Toggle
+                label="Торренты напрямую"
+                on={draft.torrentDirect}
+                onClick={() =>
+                  setDraft((r) => ({ ...r, torrentDirect: !r.torrentDirect }))
+                }
+              />
+            </div>
             <button className="text-button" onClick={onUpdate} disabled={busy}>
               <RefreshCw size={18} />
               Обновить наборы правил

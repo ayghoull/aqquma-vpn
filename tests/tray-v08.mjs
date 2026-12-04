@@ -12,7 +12,7 @@ await mkdir(out, { recursive: true });
 test("tray renders all profiles and issues an explicit connection command for the chosen server", async (t) => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 352, height: 476 } });
+  const page = await browser.newPage({ viewport: { width: 330, height: 398 } });
   page.setDefaultTimeout(4000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -95,9 +95,14 @@ test("tray renders all profiles and issues an explicit connection command for th
   assert.equal(await profiles.getByRole("button").count(), 13);
   assert.ok(!(await auto.textContent()).includes("⚡"));
   assert.equal(await auto.locator("svg.lucide-zap").count(), 1);
+  assert.ok(
+    (await auto
+      .locator("strong")
+      .evaluate((text) => +getComputedStyle(text).fontWeight)) >= 750,
+  );
   assert.equal(await page.getByText("n/a", { exact: true }).count(), 11);
   await page.screenshot({
-    path: path.join(out, "tray-352.png"),
+    path: path.join(out, "tray-330.png"),
     animations: "disabled",
   });
   await page.getByRole("button", { name: /Профиль №12/ }).click();

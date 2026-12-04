@@ -281,6 +281,17 @@ pub fn build_with_uplink(input: ConfigInput<'_>, ipv4_only_uplink: bool) -> Resu
             dns_rules.push(d);
         }
     }
+    if r.torrent_direct {
+        rules.push(json!({"protocol":"bittorrent","action":"route","outbound":"direct"}));
+        if mode == "tun" {
+            rules.push(json!({
+                "inbound":["tun-in"],
+                "process_path_regex":[r"(?i)[/\\](?:qbittorrent|transmission-qt|transmission-daemon|deluge|deluged|utorrent|bittorrent|tixati|bitcomet|biglybt)(?:64)?\.exe$"],
+                "action":"route",
+                "outbound":"direct"
+            }));
+        }
+    }
     let mut sets = vec![];
     if r.block_ads {
         sets.push(json!({"type":"local","tag":"ads","format":"binary","path":data.join("geosite-category-ads-all.srs")}));

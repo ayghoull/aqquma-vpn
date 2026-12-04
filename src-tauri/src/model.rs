@@ -80,6 +80,7 @@ pub struct CustomRule {
 pub struct Routing {
     pub preset: String,
     pub block_ads: bool,
+    pub torrent_direct: bool,
     pub allow_lan: bool,
     pub tun_stack: String,
     pub custom: Vec<CustomRule>,
@@ -91,6 +92,7 @@ impl Default for Routing {
         Self {
             preset: "smart".into(),
             block_ads: false,
+            torrent_direct: true,
             allow_lan: true,
             tun_stack: "system".into(),
             custom: vec![],
@@ -122,6 +124,8 @@ pub struct Preferences {
     pub autostart: bool,
     pub startup_to_tray: bool,
     pub connect_on_autostart: bool,
+    pub ping_on_startup: bool,
+    pub auto_refresh_subscription: bool,
     pub close_to_tray: bool,
     pub reduce_motion: bool,
     pub auto_reconnect: bool,
@@ -138,10 +142,12 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            mode: "proxy".into(),
-            autostart: false,
+            mode: "tun".into(),
+            autostart: true,
             startup_to_tray: true,
-            connect_on_autostart: false,
+            connect_on_autostart: true,
+            ping_on_startup: true,
+            auto_refresh_subscription: true,
             close_to_tray: true,
             reduce_motion: false,
             auto_reconnect: true,

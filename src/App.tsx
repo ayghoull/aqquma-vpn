@@ -1249,6 +1249,17 @@ function MainApp() {
                                 "Использовать последнюю локацию, к которой удалось подключиться.",
                             },
                             {
+                              key: "pingOnStartup" as const,
+                              title: "Проверять пинг при запуске",
+                              caption:
+                                "Обновлять задержку всех локаций после открытия AQQUMA.",
+                            },
+                            {
+                              key: "autoRefreshSubscription" as const,
+                              title: "Обновлять подписку автоматически",
+                              caption: "При запуске и затем раз в час.",
+                            },
+                            {
                               key: "closeToTray" as const,
                               title: "Сворачивать в трей",
                               caption: "Продолжать работу после закрытия окна.",

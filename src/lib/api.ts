@@ -8,10 +8,12 @@ export const empty: Snapshot = {
   connectedAt: null,
   subscription: null,
   preferences: {
-    mode: "proxy",
-    autostart: false,
+    mode: "tun",
+    autostart: true,
     startupToTray: true,
-    connectOnAutostart: false,
+    connectOnAutostart: true,
+    pingOnStartup: true,
+    autoRefreshSubscription: true,
     closeToTray: true,
     reduceMotion: false,
     autoReconnect: true,
@@ -26,6 +28,7 @@ export const empty: Snapshot = {
     routing: {
       preset: "smart",
       blockAds: false,
+      torrentDirect: true,
       allowLan: true,
       tunStack: "system",
       custom: [],

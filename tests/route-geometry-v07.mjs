@@ -125,6 +125,11 @@ test("the globe retains its renderer and distinguishes phase changes, new sessio
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (message) => {
+    if (message.type() === "error" && message.text().includes("THREE.WebGL")) {
+      errors.push(message.text());
+    }
+  });
   await page.goto(
     new URL("__globe_route_probe", server.resolvedUrls.local[0]).href,
   );
@@ -218,7 +223,7 @@ test("the globe retains its renderer and distinguishes phase changes, new sessio
   );
 
   await t.test(
-    "reduced motion shows a valid unknown-country route immediately and Auto stays neutral",
+    "reduced motion shows individual routes and all Auto routes immediately",
     async () => {
       await page.evaluate(() =>
         window.setGlobe({ selected: "ny", reduced: true }),
@@ -243,10 +248,13 @@ test("the globe retains its renderer and distinguishes phase changes, new sessio
       );
       await page.evaluate(() => window.setGlobe({ selected: "auto" }));
       await page.waitForFunction(
-        () =>
-          document.querySelector(".globe-view").dataset.arcDrawCount === "0",
+        () => document.querySelector(".globe-view").dataset.arcCount === "4",
       );
-      assert.equal(await globe.getAttribute("data-arc-progress"), "0.000");
+      assert.equal(await globe.getAttribute("data-arc-progress"), "1.000");
+      assert.equal(
+        await globe.locator(".globe-pin").evaluate((e) => e.style.opacity),
+        "0",
+      );
     },
   );
 
