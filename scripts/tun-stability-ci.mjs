@@ -160,6 +160,37 @@ async function checkDirectTun() {
     throw Error("Core direct recovery check failed");
   }
 }
+
+async function checkBoundPing() {
+  const logStart = clientLogs.length;
+  execFileSync(
+    "cargo",
+    [
+      "test",
+      "--locked",
+      "--offline",
+      "--manifest-path",
+      "src-tauri/Cargo.toml",
+      "tcp_ping::tests::actual_tcp_probe_bypasses_active_ci_tun",
+      "--",
+      "--exact",
+      "--nocapture",
+    ],
+    {
+      stdio: "inherit",
+      windowsHide: true,
+      env: { ...process.env, AQQUMA_CI_DIRECT_PING: "1" },
+    },
+  );
+  await sleep(100);
+  if (
+    clientLogs
+      .slice(logStart)
+      .includes("inbound/tun[tun-in]: inbound connection to 1.1.1.1:443")
+  ) {
+    throw Error("Independent TCP ping entered the active TUN");
+  }
+}
 const restored = async () => {
   let after;
   for (let i = 0; i < 20; i++) {
@@ -283,6 +314,8 @@ try {
     if (i === 0 && report.directHttps === "pending") {
       await checkDirectTun();
       report.directHttps = "verified-tun-and-core-direct";
+      await checkBoundPing();
+      report.directPing = "verified-outside-active-tun";
     }
     const evidence = await request();
     await stop(client);

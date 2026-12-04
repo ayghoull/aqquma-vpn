@@ -61,7 +61,7 @@ pub(crate) async fn pin_endpoints(
 
 // Resolve each name once, inspect the whole answer, and pass only numeric
 // destinations to the engines. TLS names and XHTTP Host remain independent.
-pub(super) async fn pin_with<F, Fut>(
+pub(crate) async fn pin_with<F, Fut>(
     servers: &mut [Server],
     only: Option<&str>,
     resolve: F,

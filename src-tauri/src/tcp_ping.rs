@@ -1,4 +1,4 @@
-use crate::model::Server;
+use crate::{model::Server, probe_network::ProbeNetwork};
 use futures_util::{stream, StreamExt};
 use std::{
     net::SocketAddr,
@@ -16,9 +16,9 @@ impl Measurement {
     pub fn quality(&self) -> &'static str {
         match self.ping {
             None => "bad",
+            Some(p) if p <= 80 => "good",
             Some(p) if self.failures >= 2 || p >= 250 => "bad",
-            Some(p) if self.failures > 0 || p >= 120 || self.jitter.unwrap_or(0) >= 60 => "medium",
-            _ => "good",
+            Some(_) => "medium",
         }
     }
     pub fn apply(&self, server: &mut Server) {
@@ -58,21 +58,25 @@ pub fn summarize(mut values: Vec<u64>, attempts: u8, kind: &'static str) -> Meas
         kind,
     }
 }
-async fn handshake(addresses: &[SocketAddr]) -> Option<u64> {
+async fn handshake(addresses: &[SocketAddr], network: &ProbeNetwork) -> Option<u64> {
     // Race IPv4/IPv6; an unreachable family must not hide a reachable server.
     tokio::time::timeout(Duration::from_millis(1800), async {
-        let mut attempts = stream::iter(addresses.iter().copied().take(8))
-            .map(|address| async move {
-                let start = Instant::now();
-                tokio::net::TcpStream::connect(address)
-                    .await
-                    .ok()
-                    .map(|stream| {
-                        drop(stream);
-                        (start.elapsed().as_millis() as u64).max(1)
-                    })
+        let mut attempts = stream::iter(
+            addresses
+                .iter()
+                .copied()
+                .filter(|address| network.supports(address.ip()))
+                .take(8),
+        )
+        .map(|address| async move {
+            let (socket, address) = network.tcp_socket(address).ok()?;
+            let start = Instant::now();
+            socket.connect(address).await.ok().map(|stream| {
+                drop(stream);
+                (start.elapsed().as_millis() as u64).max(1)
             })
-            .buffer_unordered(8);
+        })
+        .buffer_unordered(8);
         while let Some(value) = attempts.next().await {
             if value.is_some() {
                 return value;
@@ -84,7 +88,12 @@ async fn handshake(addresses: &[SocketAddr]) -> Option<u64> {
     .ok()
     .flatten()
 }
+#[cfg(test)]
 pub async fn measure(server: &Server) -> Measurement {
+    measure_on(server, &ProbeNetwork::discover()).await
+}
+
+pub async fn measure_on(server: &Server, network: &ProbeNetwork) -> Measurement {
     let Some((host, port)) = endpoint(server) else {
         return summarize(vec![], 3, "tcp");
     };
@@ -102,7 +111,7 @@ pub async fn measure(server: &Server) -> Measurement {
     }
     let mut values = vec![];
     for i in 0..3 {
-        if let Some(value) = handshake(&addresses).await {
+        if let Some(value) = handshake(&addresses, network).await {
             values.push(value);
         }
         if i < 2 {
@@ -116,12 +125,24 @@ pub async fn measure(server: &Server) -> Measurement {
 mod tests {
     use super::*;
     #[test]
+    fn green_latency_ends_at_80_ms_inclusive() {
+        let boundary = summarize(vec![80], 3, "tcp");
+        assert_eq!(boundary.ping, Some(80));
+        assert_eq!(boundary.failures, 2);
+        assert_eq!(boundary.quality(), "good");
+
+        assert_eq!(summarize(vec![81, 81, 81], 3, "tcp").quality(), "medium");
+        assert_eq!(summarize(vec![81], 3, "tcp").quality(), "bad");
+        assert_eq!(summarize(vec![20, 80, 175], 3, "tcp").quality(), "good");
+    }
+
+    #[test]
     fn colors_include_loss_and_jitter_without_fudging_latency() {
         let m = summarize(vec![60, 40, 50], 3, "tcp");
         assert_eq!(m.ping, Some(50));
         assert_eq!(m.quality(), "good");
-        assert_eq!(summarize(vec![60, 40], 3, "tcp").quality(), "medium");
-        assert_eq!(summarize(vec![40], 3, "tcp").quality(), "bad");
+        assert_eq!(summarize(vec![110, 90], 3, "tcp").quality(), "medium");
+        assert_eq!(summarize(vec![110], 3, "tcp").quality(), "bad");
         assert_eq!(summarize(vec![120, 130, 140], 3, "tcp").quality(), "medium");
         assert_eq!(summarize(vec![250, 260, 270], 3, "tcp").quality(), "bad");
         assert_eq!(summarize(vec![], 3, "tcp").quality(), "bad");
@@ -148,5 +169,23 @@ mod tests {
         let result = measure(&server).await;
         assert_eq!(result.ping, None);
         assert_eq!(result.failures, 3);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn actual_tcp_probe_bypasses_active_ci_tun() {
+        if std::env::var("AQQUMA_CI_DIRECT_PING").as_deref() != Ok("1") {
+            return;
+        }
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        assert_eq!(std::env::var("AQQUMA_ALLOW_CI_TUN").as_deref(), Ok("1"));
+        let server =
+            crate::subscription::parse_link("trojan://synthetic-fixture@1.1.1.1:443#CI").unwrap();
+        let measurement = measure(&server).await;
+        assert!(
+            measurement.ping.is_some(),
+            "The bound physical interface did not reach the CI control endpoint"
+        );
+        assert_eq!(measurement.kind, "tcp");
     }
 }

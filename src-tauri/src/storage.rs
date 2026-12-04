@@ -10,6 +10,7 @@ pub struct Secrets {
     pub url: String,
     pub device: String,
     pub subscription: Option<Subscription>,
+    pub last_connected_id: Option<String>,
 }
 impl Default for Secrets {
     fn default() -> Self {
@@ -17,6 +18,22 @@ impl Default for Secrets {
             url: String::new(),
             device: uuid::Uuid::new_v4().to_string(),
             subscription: None,
+            last_connected_id: None,
+        }
+    }
+}
+impl Secrets {
+    pub fn with_subscription(&self, url: String, sub: Subscription) -> Self {
+        let last_connected_id = if url == self.url {
+            self.last_connected_id.clone()
+        } else {
+            None
+        };
+        Self {
+            url,
+            device: self.device.clone(),
+            subscription: Some(sub),
+            last_connected_id,
         }
     }
 }
@@ -31,9 +48,13 @@ pub fn save(dir: &Path, s: &Secrets) -> Result<(), String> {
         }
         v
     });
-    let mut bytes =
-        serde_json::to_vec(&json!({"url":s.url,"device":s.device,"subscription":subscription}))
-            .map_err(|_| "Ошибка сохранения подписки")?;
+    let mut bytes = serde_json::to_vec(&json!({
+        "url": s.url,
+        "device": s.device,
+        "subscription": subscription,
+        "lastConnectedId": s.last_connected_id,
+    }))
+    .map_err(|_| "Ошибка сохранения подписки")?;
     let encrypted = platform::protect(&bytes, false)?;
     bytes.fill(0);
     let temp = dir.join("subscription.tmp");
@@ -59,6 +80,7 @@ pub fn load(dir: &Path) -> Result<Secrets, String> {
             .filter(|s| s.len() <= 100)
             .unwrap_or("")
             .into(),
+        last_connected_id: v["lastConnectedId"].as_str().map(str::to_owned),
         subscription: if v["subscription"].is_null() {
             None
         } else {
@@ -76,7 +98,9 @@ pub fn load_preferences(dir: &Path) -> Preferences {
         .unwrap_or_default()
 }
 pub fn save_preferences(dir: &Path, p: &Preferences) -> Result<(), String> {
-    std::fs::write(dir.join("preferences.json"), serde_json::to_vec(p).unwrap())
+    let temp = dir.join("preferences.tmp");
+    std::fs::write(&temp, serde_json::to_vec(p).unwrap())
+        .and_then(|_| std::fs::rename(temp, dir.join("preferences.json")))
         .map_err(|_| "Не удалось сохранить настройки".into())
 }
 pub fn load_catalog(dir: &Path) -> Catalog {
@@ -85,4 +109,37 @@ pub fn load_catalog(dir: &Path) -> Catalog {
         .and_then(|b| serde_json::from_slice::<Catalog>(&b).ok())
         .filter(|c| crate::routing::validate_catalog(c).is_ok())
         .unwrap_or_default()
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_storage_and_refresh_preserve_only_the_last_successful_profile() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let legacy = json!({"url":"fixture-subscription","device":"fixture-device"});
+        let bytes = platform::protect(&serde_json::to_vec(&legacy).unwrap(), false).unwrap();
+        std::fs::write(dir.join("subscription.encrypted"), bytes).unwrap();
+
+        let mut stored = load(&dir).unwrap();
+        assert_eq!(stored.url, "fixture-subscription");
+        assert!(stored.last_connected_id.is_none());
+        stored.last_connected_id = Some("s-manually-connected".into());
+        save(&dir, &stored).unwrap();
+        let stored = load(&dir).unwrap();
+        assert_eq!(
+            stored.last_connected_id.as_deref(),
+            Some("s-manually-connected")
+        );
+        let refreshed = stored.with_subscription(stored.url.clone(), Subscription::default());
+        assert_eq!(refreshed.last_connected_id, stored.last_connected_id);
+        assert!(stored
+            .with_subscription("new-fixture-subscription".into(), Subscription::default())
+            .last_connected_id
+            .is_none());
+        std::fs::remove_file(dir.join("subscription.encrypted")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 }

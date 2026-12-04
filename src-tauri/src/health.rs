@@ -148,7 +148,7 @@ async fn live_direct_available(client: &reqwest::Client, port: u16, secret: &str
     }
 }
 
-async fn direct_available() -> bool {
+pub(crate) async fn direct_available() -> bool {
     let Ok(client) = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(2))

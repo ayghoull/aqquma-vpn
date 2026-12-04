@@ -3,20 +3,26 @@ import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import assert from "node:assert/strict";
+const { version } = JSON.parse(await fs.readFile("package.json", "utf8"));
 const executable = process.env.AQQUMA_EXE;
 if (!executable) throw Error("Set AQQUMA_EXE to the built Windows executable.");
 const output = path.resolve(process.env.AQQUMA_OUTPUT_DIR || ".test-data/ui");
 await fs.mkdir(output, { recursive: true });
 const port = 9235;
-const proc = spawn(executable, ["--preview"], {
-  cwd: path.dirname(executable),
-  windowsHide: false,
-  stdio: "ignore",
-  env: {
-    ...process.env,
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --enable-unsafe-swiftshader`,
+const logonPreview = process.env.AQQUMA_TEST_LOGON === "1";
+const proc = spawn(
+  executable,
+  logonPreview ? ["--preview", "--background"] : ["--preview"],
+  {
+    cwd: path.dirname(executable),
+    windowsHide: false,
+    stdio: "ignore",
+    env: {
+      ...process.env,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --enable-unsafe-swiftshader`,
+    },
   },
-});
+);
 let browser, page, original;
 const errors = [];
 async function invoke(command, args) {
@@ -42,7 +48,39 @@ try {
   assert.ok(ready, "Native WebView2 CDP endpoint");
   browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
   const context = browser.contexts()[0];
-  page = context.pages()[0] || (await context.waitForEvent("page"));
+  const windows = await Promise.all(
+    context.pages().map(async (target) => {
+      const label = await target
+        .evaluate(
+          () => window.__TAURI_INTERNALS__?.metadata.currentWindow.label,
+        )
+        .catch(() => null);
+      return { target, label };
+    }),
+  );
+  page =
+    windows.find(({ label }) => label === "main")?.target ||
+    context.pages()[0] ||
+    (await context.waitForEvent("page"));
+  if (logonPreview) {
+    const startup = await invoke("get_state");
+    assert.equal(
+      startup.preferences.startupToTray,
+      true,
+      "Preview defaults to starting in tray",
+    );
+    assert.equal(
+      startup.status,
+      "disconnected",
+      "Preview can't start a VPN connection",
+    );
+    assert.equal(
+      await invoke("plugin:window|is_visible", { label: "main" }),
+      false,
+      "Logon launch starts with the main window hidden",
+    );
+    await invoke("window_control", { action: "show-main" });
+  }
   page.on("pageerror", (e) => errors.push(e.message));
   await page.locator(".world-stage").waitFor();
   await page.locator(".globe-view canvas").waitFor();
@@ -73,6 +111,7 @@ try {
   );
   const environment = await invoke("environment");
   assert.equal(environment.preview, true, "Isolated preview identifier");
+  assert.equal(environment.version, version);
   original = await invoke("get_state");
   assert.equal(
     original.subscription,
@@ -246,6 +285,16 @@ try {
   await page.getByRole("tab", { name: "Обновления", exact: true }).click();
   assert.equal(
     await page
+      .getByRole("region", { name: "Обновления AQQUMA VPN" })
+      .locator(".update-version")
+      .textContent(),
+    version,
+  );
+  await page
+    .getByText("Один раз при запуске приложения", { exact: true })
+    .waitFor();
+  assert.equal(
+    await page
       .getByRole("tablist", { name: "Разделы настроек" })
       .getByRole("tab")
       .count(),
@@ -260,19 +309,45 @@ try {
   await invoke("window_control", { action: "maximize" });
   await invoke("window_control", { action: "minimize" });
   await invoke("window_control", { action: "show-main" });
-  await invoke("window_control", { action: "tray" });
   let tray;
   for (let i = 0; i < 50; i++) {
     tray = context.pages().find((p) => p !== page);
     if (tray) break;
     await page.waitForTimeout(50);
   }
-  assert.ok(tray, "Custom tray window created");
+  assert.ok(tray, "Tray window already exists before the first right click");
   tray.on("pageerror", (e) => errors.push(e.message));
-  await tray.locator(".tray-panel").waitFor();
+  await tray.locator(".tray-popup").waitFor({ state: "attached" });
+  const isTrayVisible = () =>
+    tray.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("plugin:window|is_visible", {
+        label: "tray-panel",
+      }),
+    );
+  assert.equal(await isTrayVisible(), false);
+  execFileSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      path.resolve("tests/preview-tray-click.ps1"),
+      "-ProcessId",
+      String(proc.pid),
+    ],
+    { windowsHide: true },
+  );
+  for (let i = 0; i < 30 && !(await isTrayVisible()); i++)
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(
+    await isTrayVisible(),
+    true,
+    "The first native right-click callback opens the tray panel",
+  );
   await tray.evaluate(() => document.fonts.ready);
   await tray.screenshot({ path: path.join(output, "AQQUMA-VPN-v07-tray.png") });
-  assert.equal(await tray.locator(".tray-panel").count(), 1);
+  assert.equal(await tray.locator(".tray-popup").count(), 1);
   assert.equal(await tray.locator("select").count(), 0);
   await tray
     .getByRole("button", { name: "Открыть приложение", exact: true })
@@ -295,6 +370,11 @@ try {
       "Sound preference saved and obsolete autopilot ignored",
       "Window maximize/minimize/restore",
       "Custom tray panel",
+      "First native tray right-click callback",
+      "Build version matches the update screen and automatic check is startup-only",
+      ...(logonPreview
+        ? ["Logon shell starts hidden and can be restored"]
+        : []),
       "No native select controls",
       "Five grouped settings tabs in actual WebView2",
       "Core versions and compiled GitHub channel via Rust IPC",

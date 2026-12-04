@@ -103,7 +103,7 @@ pub fn current_version(kind: &str) -> String {
 }
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent("AQQUMA-VPN/0.6.0")
+        .user_agent(concat!("AQQUMA-VPN/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(120))
@@ -595,6 +595,13 @@ pub async fn install_app_update(state: State<'_, AppState>) -> Result<(), String
     let update = app_update(&state)
         .await?
         .ok_or("Новая версия пока не опубликована")?;
+    install_verified_update(&state, update).await
+}
+
+async fn install_verified_update(
+    state: &AppState,
+    update: tauri_plugin_updater::Update,
+) -> Result<(), String> {
     let app = state.engine.lock().await.app.clone();
     let mut total = 0u64;
     let bytes = update
@@ -627,31 +634,32 @@ pub async fn install_app_update(state: State<'_, AppState>) -> Result<(), String
 pub fn spawn(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(15)).await;
-        loop {
-            let state = app.state::<AppState>();
-            let enabled = {
-                let e = state.engine.lock().await;
-                e.prefs.auto_check_updates && !e.app.config().identifier.ends_with(".preview")
-            };
-            if enabled {
-                if let Ok(Some(update)) = app_update(&state).await {
-                    let _ = app.emit(
-                        "app-update-available",
-                        serde_json::json!({"version":update.version}),
-                    );
-                    let install = {
-                        let e = state.engine.lock().await;
-                        e.prefs.auto_update && matches!(e.status.as_str(), "disconnected" | "error")
-                    };
-                    if install {
-                        if let Err(error) = install_app_update(app.state()).await {
-                            let mut e = state.engine.lock().await;
-                            e.log("warn", &error);
-                        }
-                    }
-                }
+        let state = app.state::<AppState>();
+        let enabled = {
+            let e = state.engine.lock().await;
+            e.prefs.auto_check_updates && !e.app.config().identifier.ends_with(".preview")
+        };
+        if !enabled {
+            return;
+        }
+        let Ok(Some(update)) = app_update(&state).await else {
+            return;
+        };
+        let _ = app.emit(
+            "app-update-available",
+            serde_json::json!({"version": update.version}),
+        );
+        let Ok(_lock) = state.update_lock.try_lock() else {
+            return;
+        };
+        let install = {
+            let e = state.engine.lock().await;
+            e.prefs.auto_update && matches!(e.status.as_str(), "disconnected" | "error")
+        };
+        if install {
+            if let Err(error) = install_verified_update(&state, update).await {
+                state.engine.lock().await.log("warn", &error);
             }
-            tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
         }
     });
 }
@@ -659,6 +667,17 @@ pub fn spawn(app: tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn app_version_matches_desktop_and_frontend_manifests() {
+        let expected = env!("CARGO_PKG_VERSION");
+        for manifest in [
+            include_str!("../tauri.conf.json"),
+            include_str!("../../package.json"),
+        ] {
+            let value: serde_json::Value = serde_json::from_str(manifest).unwrap();
+            assert_eq!(value["version"], expected);
+        }
+    }
     #[test]
     fn signed_updates_reject_modified_bytes_and_version_comments() {
         use base64::Engine;

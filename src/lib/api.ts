@@ -10,6 +10,8 @@ export const empty: Snapshot = {
   preferences: {
     mode: "proxy",
     autostart: false,
+    startupToTray: true,
+    connectOnAutostart: false,
     closeToTray: true,
     reduceMotion: false,
     autoReconnect: true,

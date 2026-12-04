@@ -69,7 +69,12 @@ impl Engine {
         let selected = secret
             .subscription
             .as_ref()
-            .and_then(|s| s.servers.first())
+            .and_then(|s| {
+                s.servers
+                    .iter()
+                    .find(|server| Some(server.id.as_str()) == secret.last_connected_id.as_deref())
+                    .or_else(|| s.servers.first())
+            })
             .map(|s| s.id.clone());
         Ok(Self {
             app,
@@ -250,13 +255,8 @@ impl Engine {
             .subscription
             .as_ref()
             .ok_or("Добавьте подписку AQQUMA VPN")?;
-        if sub.expire.is_some_and(|t| t <= now())
-            || sub.total > 0 && sub.download.saturating_add(sub.upload) >= sub.total
-        {
-            return Err("Подписка истекла или трафик исчерпан. Обновите подписку.".into());
-        }
-        if now().saturating_sub(sub.updated_at) > 86400 {
-            return Err("Кэш подписки старше суток. Обновите подписку перед подключением.".into());
+        if let Some(error) = sub.connection_error(now()) {
+            return Err(error.into());
         }
         let server = sub
             .servers
@@ -430,6 +430,7 @@ impl Engine {
             match result {
                 Ok(_) => {
                     engine.connection_warning = None;
+                    engine.remember_connected_server(&probe_id);
                     engine.log("info", "Выход через выбранный сервер проверен");
                 }
                 Err(_) => {
@@ -620,6 +621,7 @@ impl Engine {
             if delay.is_some() {
                 self.verified = true;
                 self.connection_warning = None;
+                self.remember_connected_server(id);
             } else if confirmed_failure {
                 self.verified = false;
                 self.connection_warning =
@@ -627,6 +629,17 @@ impl Engine {
             }
         }
         self.emit();
+    }
+
+    fn remember_connected_server(&mut self, id: &str) {
+        if self.secret.last_connected_id.as_deref() == Some(id) || self.command_cancelled() {
+            return;
+        }
+        let previous = self.secret.last_connected_id.replace(id.to_owned());
+        if let Err(error) = storage::save(&self.dir, &self.secret) {
+            self.secret.last_connected_id = previous;
+            self.log("warn", &format!("Последний сервер не сохранён. {error}"));
+        }
     }
 }
 pub fn clean_terminal_line(message: &str) -> String {

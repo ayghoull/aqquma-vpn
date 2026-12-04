@@ -2,6 +2,7 @@ use crate::{
     core::{self, Shared},
     model::Server,
     platform::ProcessJob,
+    probe_network::ProbeNetwork,
     routing::{self, Catalog},
     tcp_ping::{self, Measurement},
 };
@@ -10,6 +11,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     future::Future,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -70,12 +72,24 @@ pub fn config(servers: &[Server], port: u16, secret: &str) -> Result<Value, Stri
     Ok(c)
 }
 impl ProbeSession {
-    pub async fn start(binary: &Path, dir: &Path, servers: &[Server]) -> Result<Self, String> {
+    async fn start(
+        binary: &Path,
+        dir: &Path,
+        servers: &[Server],
+        network: &ProbeNetwork,
+    ) -> Result<Self, String> {
         let mut servers = servers.to_vec();
-        let hybrid = crate::hybrid::Session::start(dir, &mut servers, None).await?;
+        pin_probe_endpoints(&mut servers, network).await?;
+        let hybrid = crate::hybrid::Session::start_probe(dir, &mut servers, network).await?;
+        bind_sing_box_peers(&mut servers, network)?;
         let port = free_port()?;
         let secret = uuid::Uuid::new_v4().to_string();
-        let c = config(&servers, port, &secret)?;
+        let mut c = config(&servers, port, &secret)?;
+        // An auxiliary sing-box only sees the global default interface, which
+        // can already be our TUN. Windows probe peers are explicitly bound.
+        if cfg!(windows) {
+            c["route"]["auto_detect_interface"] = json!(false);
+        }
         let mut session = Self::launch(binary, dir, c, port, secret).await?;
         session._hybrid = hybrid;
         Ok(session)
@@ -150,6 +164,59 @@ impl ProbeSession {
         Ok(session)
     }
 }
+
+async fn pin_probe_endpoints(servers: &mut [Server], network: &ProbeNetwork) -> Result<(), String> {
+    crate::subscription::pin_with(servers, None, |host| async move {
+        let mut addresses = lookup_probe_host(&host, 443).await;
+        // Validate the entire answer before discarding unsupported IP families.
+        if !crate::subscription::public_endpoints(&addresses) {
+            return vec![];
+        }
+        addresses.retain(|address| network.supports(address.ip()));
+        addresses
+    })
+    .await?;
+    for server in servers
+        .iter_mut()
+        .filter(|server| !server.provider_json && !server.is_auto)
+    {
+        let (host, port) = tcp_ping::endpoint(server).ok_or("Нет адреса проверки")?;
+        let addresses = time::timeout(Duration::from_secs(3), lookup_probe_host(&host, port))
+            .await
+            .unwrap_or_default();
+        let address = addresses
+            .into_iter()
+            .filter(|address| network.supports(address.ip()))
+            .min_by_key(|address| address.ip().to_canonical().is_ipv6())
+            .ok_or("Нет доступного адреса проверки")?;
+        // TLS server_name and XHTTP Host belong to the imported profile and
+        // preserve the original hostname when the network destination is IP.
+        server.outbound["server"] = json!(address.ip().to_canonical());
+    }
+    Ok(())
+}
+
+async fn lookup_probe_host(host: &str, port: u16) -> Vec<SocketAddr> {
+    let host = host.trim_matches(['[', ']']);
+    tokio::net::lookup_host((host, port))
+        .await
+        .map(|addresses| addresses.take(65).collect())
+        .unwrap_or_default()
+}
+
+fn bind_sing_box_peers(servers: &mut [Server], network: &ProbeNetwork) -> Result<(), String> {
+    for server in servers {
+        let address = server.outbound["server"]
+            .as_str()
+            .and_then(|host| host.parse::<IpAddr>().ok())
+            .ok_or("Нет закреплённого адреса проверки")?;
+        if let Some(name) = network.interface_name(address).map_err(|e| e.to_string())? {
+            server.outbound["bind_interface"] = json!(name);
+        }
+    }
+    Ok(())
+}
+
 pub async fn measure(shared: Shared) -> Result<(), String> {
     let (servers, dir, generation) = {
         let e = shared.lock().await;
@@ -254,13 +321,14 @@ async fn proxy_measurement(
     dir: &Path,
     binary: &Path,
     client: Option<&reqwest::Client>,
+    network: &ProbeNetwork,
 ) -> Measurement {
     let Some(client) = client else {
         return tcp_ping::summarize(vec![], 3, kind);
     };
     let Ok(Ok(session)) = time::timeout(
         PROXY_START_BUDGET,
-        ProbeSession::start(binary, dir, std::slice::from_ref(server)),
+        ProbeSession::start(binary, dir, std::slice::from_ref(server), network),
     )
     .await
     else {
@@ -295,10 +363,11 @@ async fn measure_profiles<F, G>(
         .into_iter()
         .partition(|server| measurement_kind(server) == "tcp");
     let client = core::api_client().ok();
+    let network = &ProbeNetwork::discover();
     {
         let tcp = stream::iter(tcp)
             .map(|server| async move {
-                let result = tcp_ping::measure(&server).await;
+                let result = tcp_ping::measure_on(&server, network).await;
                 (server.id, result)
             })
             .buffer_unordered(TCP_CONCURRENCY);
@@ -307,7 +376,8 @@ async fn measure_profiles<F, G>(
                 let client = client.as_ref();
                 async move {
                     let kind = measurement_kind(&server);
-                    let result = proxy_measurement(&server, kind, dir, binary, client).await;
+                    let result =
+                        proxy_measurement(&server, kind, dir, binary, client, network).await;
                     (server.id, result)
                 }
             })
@@ -434,6 +504,25 @@ mod tests {
                 .is_err(),
             "An Auto profile must go through its validated group"
         );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn quic_peer_binding_preserves_tls_name_and_skips_loopback() {
+        let network = ProbeNetwork::fixture(Some("Internet IPv4"), None);
+        let server =
+            crate::subscription::parse_link("hy2://fixture@1.1.1.1:443?sni=example.com#QUIC")
+                .unwrap();
+        let mut peers = [server];
+        pin_probe_endpoints(&mut peers, &network).await.unwrap();
+        bind_sing_box_peers(&mut peers, &network).unwrap();
+        assert_eq!(peers[0].outbound["server"], "1.1.1.1");
+        assert_eq!(peers[0].outbound["bind_interface"], "Internet IPv4");
+        assert_eq!(peers[0].outbound["tls"]["server_name"], "example.com");
+
+        peers[0].outbound = json!({"type":"socks","server":"127.0.0.1","server_port":1234});
+        bind_sing_box_peers(&mut peers, &ProbeNetwork::default()).unwrap();
+        assert!(peers[0].outbound.get("bind_interface").is_none());
     }
 
     #[tokio::test]

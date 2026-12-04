@@ -11,6 +11,7 @@ mod latency;
 mod metrics;
 mod model;
 mod platform;
+mod probe_network;
 mod routing;
 mod sound;
 mod storage;
@@ -31,7 +32,6 @@ use std::{
     time::Duration,
 };
 use tauri::{Manager, State};
-use tauri_plugin_autostart::ManagerExt;
 use tokio::sync::Mutex;
 
 #[tauri::command]
@@ -79,6 +79,93 @@ async fn connect_impl(state: &AppState, id: &str) -> Result<Snapshot, String> {
     e.connect(id, state.engine.clone()).await?;
     Ok(e.snapshot())
 }
+
+async fn connect_at_logon(state: &AppState) {
+    let _op = state.operation.lock().await;
+    let mut engine = state.engine.lock().await;
+    if engine.app.config().identifier.ends_with(".preview")
+        || !engine.prefs.autostart
+        || !engine.prefs.connect_on_autostart
+        || engine.secret.url.is_empty()
+    {
+        return;
+    }
+    let Some(id) = engine.secret.last_connected_id.clone() else {
+        return;
+    };
+    // Reserve the first intent only. A Connect, Disconnect or Exit received first wins.
+    if state
+        .connection_intent
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    engine.session_intent = 1;
+    let refresh_cache = engine
+        .secret
+        .subscription
+        .as_ref()
+        .is_none_or(|sub| sub.connection_error(now()).is_some());
+    let url = engine.secret.url.clone();
+    let device = engine.secret.device.clone();
+    engine.status = "connecting".into();
+    engine.selected = Some(id.clone());
+    engine.emit();
+    drop(engine);
+    let prepare = async {
+        // Network interfaces can take a moment to come up after sign-in.
+        // Try the selected server even when the general network checks fail.
+        for delay in [3, 8, 0] {
+            if health::direct_available().await || delay == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+        }
+        if refresh_cache {
+            subscription::fetch(&url, &device).await.map(Some)
+        } else {
+            Ok(None)
+        }
+    };
+    let prepared = tokio::select! {
+        biased;
+        _ = health::cancelled(state.connection_intent.clone(), 1) => None,
+        result = prepare => Some(result),
+    };
+    engine = state.engine.lock().await;
+    let Some(prepared) = prepared.filter(|_| !engine.command_cancelled()) else {
+        engine.status = "disconnected".into();
+        engine.emit();
+        return;
+    };
+    let prepared = prepared.and_then(|sub| {
+        if let Some(sub) = sub {
+            let replacement = engine.secret.with_subscription(url, sub);
+            storage::save(&engine.dir, &replacement)?;
+            engine.secret = replacement;
+            engine.subscription_generation = engine.subscription_generation.wrapping_add(1);
+        }
+        Ok(())
+    });
+    if let Err(error) = prepared {
+        logon_connection_error(&mut engine, &error);
+        return;
+    }
+    if let Err(error) = engine.connect(&id, state.engine.clone()).await {
+        if engine.status != "error" {
+            logon_connection_error(&mut engine, &error);
+        }
+    }
+}
+
+fn logon_connection_error(engine: &mut Engine, error: &str) {
+    engine.status = "error".into();
+    engine.error = Some(error.into());
+    engine.log("warn", error);
+    engine.emit();
+}
+
 #[tauri::command]
 async fn connect_server(id: String, state: State<'_, AppState>) -> Result<Snapshot, String> {
     connect_impl(&state, &id).await
@@ -124,11 +211,7 @@ async fn replace_subscription(
         &sub,
         was_connected,
     );
-    let replacement = storage::Secrets {
-        url,
-        device: e.secret.device.clone(),
-        subscription: Some(sub),
-    };
+    let replacement = e.secret.with_subscription(url, sub);
     storage::save(&e.dir, &replacement)?;
     if was_connected {
         e.stop().await?;
@@ -164,13 +247,19 @@ async fn refresh_subscription(state: State<'_, AppState>) -> Result<Snapshot, St
 }
 #[tauri::command]
 async fn forget_subscription(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    state.connection_intent.fetch_add(1, Ordering::AcqRel);
     let _op = state.operation.lock().await;
     let mut e = state.engine.lock().await;
     e.stop().await?;
-    e.secret.url.clear();
-    e.secret.subscription = None;
+    let cleared = storage::Secrets {
+        url: String::new(),
+        device: e.secret.device.clone(),
+        subscription: None,
+        last_connected_id: None,
+    };
+    storage::save(&e.dir, &cleared)?;
+    e.secret = cleared;
     e.subscription_generation = e.subscription_generation.wrapping_add(1);
-    storage::save(&e.dir, &e.secret)?;
     e.selected = None;
     e.emit();
     Ok(e.snapshot())
@@ -193,20 +282,17 @@ async fn save_preferences(
     }
     let _op = state.operation.lock().await;
     let mut e = state.engine.lock().await;
-    if preferences.autostart != e.prefs.autostart {
-        let result = if platform::is_admin() && elevation::task_available() {
-            elevation::configure_autostart(preferences.autostart)
-        } else {
-            if preferences.autostart {
-                app.autolaunch().enable()
-            } else {
-                app.autolaunch().disable()
-            }
-            .map_err(|_| "Не удалось изменить автозапуск Windows".to_string())
-        };
-        result.map_err(|_| "Не удалось изменить автозапуск Windows")?;
+    let autostart_changed = preferences.autostart != e.prefs.autostart
+        && !app.config().identifier.ends_with(".preview");
+    if autostart_changed {
+        elevation::configure_autostart(preferences.autostart)?;
     }
-    storage::save_preferences(&e.dir, &preferences)?;
+    if let Err(error) = storage::save_preferences(&e.dir, &preferences) {
+        if autostart_changed {
+            let _ = elevation::configure_autostart(e.prefs.autostart);
+        }
+        return Err(error);
+    }
     let restart = e.status == "connected"
         && (preferences.mode != e.prefs.mode
             || serde_json::to_value(&preferences.routing).unwrap()
@@ -275,10 +361,17 @@ async fn clear_logs(state: State<'_, AppState>) -> Result<Snapshot, String> {
 }
 #[tauri::command]
 fn environment(app: tauri::AppHandle) -> serde_json::Value {
-    serde_json::json!({"isAdmin":platform::is_admin(),"platform":"windows","version":"0.6.0","preview":app.config().identifier.ends_with(".preview"),"adminLaunchConfigured":elevation::task_available()})
+    serde_json::json!({
+        "isAdmin": platform::is_admin(),
+        "platform": "windows",
+        "version": env!("CARGO_PKG_VERSION"),
+        "preview": app.config().identifier.ends_with(".preview"),
+        "adminLaunchConfigured": elevation::task_available(),
+    })
 }
 #[tauri::command]
 async fn restart_as_admin(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.connection_intent.fetch_add(1, Ordering::AcqRel);
     let _op = state.operation.lock().await;
     state.engine.lock().await.stop().await?;
     platform::elevate()?;
@@ -317,6 +410,9 @@ async fn window_control(
             }
             Ok(())
         }
+        "hide-tray" if window.label() == "tray-panel" => window
+            .hide()
+            .map_err(|_| "Не удалось закрыть панель трея".into()),
         "tray" => tray::show_panel(&app, None).map_err(|_| "Не удалось открыть панель трея".into()),
         "quit" => {
             exit_clean(app);
@@ -346,10 +442,13 @@ fn exit_clean(app: tauri::AppHandle) {
 }
 
 fn main() {
-    if elevation::entry() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if elevation::entry(&args) {
         return;
     }
-    elevation::set_process_identity(std::env::args().any(|a| a == "--preview"));
+    let preview = args.iter().any(|a| a == "--preview");
+    let background = elevation::is_background(&args);
+    elevation::set_process_identity(preview);
     if diagnostics::requested() {
         return;
     }
@@ -357,13 +456,12 @@ fn main() {
         return;
     }
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !elevation::is_background(args.get(1..).unwrap_or_default()) {
+                show(app);
+            }
+        }))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
-        .plugin(
-            tauri_plugin_autostart::Builder::new()
-                .args(["--background"])
-                .build(),
-        )
         .invoke_handler(tauri::generate_handler![
             get_state,
             preview_sound,
@@ -390,10 +488,15 @@ fn main() {
             updates::check_app_update,
             updates::install_app_update
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let dir = app.path().app_local_data_dir()?;
             let engine =
                 Engine::new(app.handle().clone(), dir.clone()).map_err(std::io::Error::other)?;
+            let startup_to_tray = engine.prefs.startup_to_tray;
+            let start_connection = background
+                && !preview
+                && engine.prefs.autostart
+                && engine.prefs.connect_on_autostart;
             let data = dir.join("geodata");
             std::fs::create_dir_all(&data)?;
             let source = if cfg!(debug_assertions) {
@@ -438,10 +541,14 @@ fn main() {
                     platform::style_window(h.0 as isize);
                 }
             }
-            if std::env::args().any(|s| s == "--background") {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.hide();
-                }
+            if background && !startup_to_tray {
+                show(app.handle());
+            }
+            if start_connection {
+                let app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    connect_at_logon(&app.state::<AppState>()).await;
+                });
             }
             let tick = shared.clone();
             let recovery_app = app.handle().clone();
@@ -474,16 +581,6 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if window.label() == "tray-panel" {
-                match event {
-                    tauri::WindowEvent::CloseRequested { api, .. } => {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    }
-                    tauri::WindowEvent::Focused(false) => {
-                        let _ = window.hide();
-                    }
-                    _ => {}
-                }
                 return;
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -497,8 +594,19 @@ fn main() {
             }
         });
     let mut context = tauri::generate_context!();
-    if std::env::args().any(|a| a == "--preview") {
+    if preview {
         context.config_mut().identifier = "com.aqquma.vpn.preview".into();
+    }
+    if background {
+        if let Some(window) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|w| w.label == "main")
+        {
+            window.visible = false;
+        }
     }
     builder
         .build(context)
