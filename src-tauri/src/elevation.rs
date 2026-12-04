@@ -109,14 +109,20 @@ impl TaskKind {
             Self::Logon => (
                 BACKGROUND,
                 "IgnoreNew",
-                "-Trigger (New-ScheduledTaskTrigger -AtLogOn -User $current.Name)",
+                "-Trigger $logon",
                 "AQQUMA VPN: tray startup when this user signs in.",
             ),
         };
         format!(
             r#"$current=[Security.Principal.WindowsIdentity]::GetCurrent()
+$sid=$current.User.Value
+$logon=$null
+if ('{arguments}' -eq '{BACKGROUND}') {{
+  $logon=New-ScheduledTaskTrigger -AtLogOn -User $sid
+  $logon.Delay='PT5S'
+}}
 $action=New-ScheduledTaskAction -Execute '{executable}' -Argument '{arguments}' -WorkingDirectory ([IO.Path]::GetDirectoryName('{executable}'))
-$principal=New-ScheduledTaskPrincipal -UserId $current.Name -LogonType Interactive -RunLevel Highest
+$principal=New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Highest
 $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances {policy}
 $task=New-ScheduledTask -Action $action -Principal $principal -Settings $settings {trigger} -Description '{description}'
 "#,
@@ -244,6 +250,29 @@ if (Test-Path -LiteralPath $approved) {{
     ))
 }
 
+pub fn repair_autostart() -> Result<(), String> {
+    let Some(executable) = trusted_executable().filter(|_| platform::is_admin()) else {
+        return Ok(());
+    };
+    let sid = user_sid()?;
+    let exe = executable.to_string_lossy().replace('\'', "''");
+    let kind = TaskKind::Logon;
+    let name = kind.name(&sid);
+    let register = kind.register(&sid, &exe);
+    powershell(&format!(
+        r#"$entry=Get-ScheduledTask -TaskPath '\' -TaskName '{name}' -ErrorAction SilentlyContinue
+if (!$entry -or !$entry.Settings.Enabled -or $entry.Actions.Count -ne 1 -or
+    $entry.Actions[0].Execute -ne '{exe}' -or $entry.Actions[0].Arguments -ne '{BACKGROUND}' -or
+    $entry.Triggers.Count -ne 1 -or !$entry.Triggers[0].Enabled -or
+    $entry.Triggers[0].CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger' -or
+    $entry.Triggers[0].Delay -ne 'PT5S' -or $entry.Triggers[0].UserId -ne '{sid}' -or
+    $entry.Principal.RunLevel -ne 1 -or $entry.Principal.LogonType -ne 3) {{
+  {register}
+}}
+"#,
+    ))
+}
+
 pub fn task_available() -> bool {
     if trusted_executable().is_none() {
         return false;
@@ -348,7 +377,7 @@ if ($task.Principal.RunLevel -ne 1 -or $task.Principal.LogonType -ne 3) {{ throw
 if ($task.Actions[0].Execute -ne '{exe}' -or $task.Actions[0].Arguments -ne '{args}') {{ throw 'action' }}
 if ([bool]$task.Triggers.Count -ne {logon_flag}) {{ throw 'trigger count' }}
 if ({logon_flag} -and ($task.Triggers[0].CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger' -or
-    $task.Triggers[0].UserId -ne $current.Name)) {{ throw 'logon trigger' }}
+    $task.Triggers[0].UserId -ne $sid -or $task.Triggers[0].Delay -ne 'PT5S')) {{ throw 'logon trigger' }}
 "#,
             );
             assert!(
@@ -356,5 +385,32 @@ if ({logon_flag} -and ($task.Triggers[0].CimClass.CimClassName -ne 'MSFT_TaskLog
                 "Task definition failed for {args}"
             );
         }
+    }
+
+    #[test]
+    fn windows_runner_accepts_the_logon_task() {
+        if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+            || std::env::var("AQQUMA_TEST_LOGON_TASK").as_deref() != Ok("1")
+        {
+            return;
+        }
+        let exe = crate::platform::system_tool("cmd.exe");
+        let exe = exe.to_string_lossy().replace('\'', "''");
+        let definition = TaskKind::Logon.definition(&exe);
+        let name = format!("AQQUMA-Logon-Test-{}", uuid::Uuid::new_v4());
+        let script = format!(
+            r#"{definition}
+try {{
+  Register-ScheduledTask -TaskPath '\' -TaskName '{name}' -InputObject $task | Out-Null
+  $saved=Get-ScheduledTask -TaskPath '\' -TaskName '{name}'
+  if (!$saved.Settings.Enabled -or $saved.Triggers.Count -ne 1 -or
+      !$saved.Triggers[0].Enabled -or $saved.Triggers[0].Delay -ne 'PT5S' -or
+      $saved.Actions[0].Arguments -ne '{BACKGROUND}') {{ throw 'registered logon task' }}
+}} finally {{
+  Unregister-ScheduledTask -TaskPath '\' -TaskName '{name}' -Confirm:$false -ErrorAction SilentlyContinue
+}}
+"#,
+        );
+        assert!(powershell(&script).is_ok(), "Cannot register logon task");
     }
 }

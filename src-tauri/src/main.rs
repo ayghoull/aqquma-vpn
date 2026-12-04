@@ -92,7 +92,7 @@ async fn connect_impl(state: &AppState, id: &str) -> Result<Snapshot, String> {
     Ok(e.snapshot())
 }
 
-async fn connect_at_logon(state: &AppState) {
+async fn connect_at_logon(state: &AppState) -> bool {
     let _op = state.operation.lock().await;
     let mut engine = state.engine.lock().await;
     if engine.app.config().identifier.ends_with(".preview")
@@ -100,10 +100,15 @@ async fn connect_at_logon(state: &AppState) {
         || !engine.prefs.connect_on_autostart
         || engine.secret.url.is_empty()
     {
-        return;
+        return false;
     }
     let Some(id) = engine.secret.last_connected_id.clone() else {
-        return;
+        engine.log(
+            "info",
+            "Автоподключение начнётся после первого успешного подключения.",
+        );
+        engine.emit();
+        return false;
     };
     // Reserve the first intent only. A Connect, Disconnect or Exit received first wins.
     if state
@@ -111,7 +116,7 @@ async fn connect_at_logon(state: &AppState) {
         .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        return;
+        return false;
     }
     engine.session_intent = 1;
     let refresh_cache = engine
@@ -119,6 +124,7 @@ async fn connect_at_logon(state: &AppState) {
         .subscription
         .as_ref()
         .is_none_or(|sub| sub.connection_error(now()).is_some());
+    let refresh_requested = engine.prefs.auto_refresh_subscription;
     let url = engine.secret.url.clone();
     let device = engine.secret.device.clone();
     engine.status = "connecting".into();
@@ -136,6 +142,11 @@ async fn connect_at_logon(state: &AppState) {
         }
         if refresh_cache {
             subscription::fetch(&url, &device).await.map(Some)
+        } else if refresh_requested {
+            tokio::time::timeout(Duration::from_secs(5), subscription::fetch(&url, &device))
+                .await
+                .map_err(|_| "Сервер подписки не ответил вовремя".to_string())?
+                .map(Some)
         } else {
             Ok(None)
         }
@@ -149,7 +160,7 @@ async fn connect_at_logon(state: &AppState) {
     let Some(prepared) = prepared.filter(|_| !engine.command_cancelled()) else {
         engine.status = "disconnected".into();
         engine.emit();
-        return;
+        return true;
     };
     let prepared = prepared.and_then(|sub| {
         if let Some(sub) = sub {
@@ -161,14 +172,19 @@ async fn connect_at_logon(state: &AppState) {
         Ok(())
     });
     if let Err(error) = prepared {
-        logon_connection_error(&mut engine, &error);
-        return;
+        if refresh_cache {
+            logon_connection_error(&mut engine, &error);
+            return true;
+        }
+        engine.log("warn", &format!("Подписка при запуске: {error}"));
     }
+    let id = engine.secret.last_connected_id.clone().unwrap_or(id);
     if let Err(error) = engine.connect(&id, state.engine.clone()).await {
         if engine.status != "error" {
             logon_connection_error(&mut engine, &error);
         }
     }
+    true
 }
 
 fn logon_connection_error(engine: &mut Engine, error: &str) {
@@ -223,9 +239,28 @@ async fn replace_subscription(
         &sub,
         was_connected,
     );
+    let keep_connection = was_connected
+        && url == e.secret.url
+        && sub.connection_error(now()).is_none()
+        && selected == e.selected
+        && e.secret.subscription.as_ref().is_some_and(|previous| {
+            let Some(id) = selected.as_deref() else {
+                return false;
+            };
+            previous
+                .servers
+                .iter()
+                .find(|server| server.id == id)
+                .zip(sub.servers.iter().find(|server| server.id == id))
+                .is_some_and(|(old, new)| {
+                    old.outbound == new.outbound
+                        && old.xray == new.xray
+                        && old.xray_group == new.xray_group
+                })
+        });
     let replacement = e.secret.with_subscription(url, sub);
     storage::save(&e.dir, &replacement)?;
-    if was_connected {
+    if was_connected && !keep_connection {
         e.stop().await?;
     }
     e.subscription_generation = e.subscription_generation.wrapping_add(1);
@@ -233,7 +268,7 @@ async fn replace_subscription(
     e.selected = selected;
     e.error = None;
     e.log("info", "Подписка AQQUMA обновлена");
-    if was_connected {
+    if was_connected && !keep_connection {
         if let Some(id) = e.selected.clone() {
             e.connect(&id, state.engine.clone()).await?;
         } else {
@@ -256,6 +291,58 @@ async fn refresh_subscription(state: State<'_, AppState>) -> Result<Snapshot, St
     let mut sub = subscription::fetch(&url, &device).await?;
     telemetry::update(&mut sub.servers).await;
     replace_subscription(&state, url, sub).await
+}
+
+async fn refresh_automatically(state: &AppState) {
+    let (url, device, generation) = {
+        let e = state.engine.lock().await;
+        if !e.prefs.auto_refresh_subscription || e.secret.url.is_empty() {
+            return;
+        }
+        (
+            e.secret.url.clone(),
+            e.secret.device.clone(),
+            e.subscription_generation,
+        )
+    };
+    let mut fetched =
+        tokio::time::timeout(Duration::from_secs(6), subscription::fetch(&url, &device))
+            .await
+            .unwrap_or_else(|_| Err("Сервер подписки не ответил вовремя".into()));
+    if let Ok(sub) = &mut fetched {
+        telemetry::update(&mut sub.servers).await;
+    }
+    let _op = state.operation.lock().await;
+    {
+        let e = state.engine.lock().await;
+        if !e.prefs.auto_refresh_subscription || e.subscription_generation != generation {
+            return;
+        }
+    }
+    let result = match fetched {
+        Ok(sub) => replace_subscription(state, url, sub).await.map(|_| ()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
+        let mut e = state.engine.lock().await;
+        e.log("warn", &format!("Автообновление подписки: {error}"));
+        e.emit();
+    }
+}
+
+async fn startup_tasks(app: tauri::AppHandle, background: bool) {
+    let state = app.state::<AppState>();
+    if !background || !connect_at_logon(&state).await {
+        refresh_automatically(&state).await;
+    }
+    let _guard = state.latency_lock.lock().await;
+    {
+        let e = state.engine.lock().await;
+        if !e.prefs.ping_on_startup || e.secret.subscription.is_none() {
+            return;
+        }
+    }
+    let _ = latency::measure(state.engine.clone(), None, false).await;
 }
 #[tauri::command]
 async fn forget_subscription(state: State<'_, AppState>) -> Result<Snapshot, String> {
@@ -508,7 +595,14 @@ fn main() {
     }
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if !elevation::is_background(args.get(1..).unwrap_or_default()) {
+            if elevation::is_background(args.get(1..).unwrap_or_default()) {
+                if !app.config().identifier.ends_with(".preview") {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        connect_at_logon(&app.state::<AppState>()).await;
+                    });
+                }
+            } else {
                 show(app);
             }
         }))
@@ -549,10 +643,6 @@ fn main() {
             let engine =
                 Engine::new(app.handle().clone(), dir.clone()).map_err(std::io::Error::other)?;
             let startup_to_tray = engine.prefs.startup_to_tray;
-            let start_connection = background
-                && !preview
-                && engine.prefs.autostart
-                && engine.prefs.connect_on_autostart;
             let data = dir.join("geodata");
             std::fs::create_dir_all(&data)?;
             let source = if cfg!(debug_assertions) {
@@ -602,11 +692,27 @@ fn main() {
             if background && !startup_to_tray {
                 show(app.handle());
             }
-            if start_connection {
+            if !preview {
                 let app = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    connect_at_logon(&app.state::<AppState>()).await;
-                });
+                tauri::async_runtime::spawn(startup_tasks(app.clone(), background));
+                if !background {
+                    tauri::async_runtime::spawn(async move {
+                        let state = app.state::<AppState>();
+                        let _op = state.operation.lock().await;
+                        if !state.engine.lock().await.prefs.autostart {
+                            return;
+                        }
+                        if let Err(error) = tokio::task::spawn_blocking(elevation::repair_autostart)
+                            .await
+                            .map_err(|_| "Не удалось проверить автозапуск Windows".to_string())
+                            .and_then(|result| result)
+                        {
+                            let mut e = state.engine.lock().await;
+                            e.log("warn", &error);
+                            e.emit();
+                        }
+                    });
+                }
             }
             let tick = shared.clone();
             let recovery_app = app.handle().clone();
@@ -619,22 +725,15 @@ fn main() {
                     health::retry_if_due(&recovery_app).await;
                 }
             });
-            let refresh = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                loop {
-                    tokio::time::sleep(Duration::from_secs(3600)).await;
-                    let s = refresh.state::<AppState>();
-                    let has_subscription = s.engine.lock().await.secret.subscription.is_some();
-                    if has_subscription {
-                        if let Err(err) = refresh_subscription(s).await {
-                            let s = refresh.state::<AppState>();
-                            let mut e = s.engine.lock().await;
-                            e.log("warn", &err);
-                            e.emit();
-                        }
+            if !preview {
+                let refresh = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(3600)).await;
+                        refresh_automatically(&refresh.state::<AppState>()).await;
                     }
-                }
-            });
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

@@ -25,7 +25,13 @@ impl Default for Secrets {
 impl Secrets {
     pub fn with_subscription(&self, url: String, sub: Subscription) -> Self {
         let last_connected_id = if url == self.url {
-            self.last_connected_id.clone()
+            crate::core::refreshed_selection(
+                self.subscription.as_ref(),
+                self.last_connected_id.as_deref(),
+                &sub,
+                true,
+            )
+            .or_else(|| self.last_connected_id.clone())
         } else {
             None
         };

@@ -6,8 +6,8 @@ use tauri::{
 };
 
 const LABEL: &str = "tray-panel";
-const WIDTH: f64 = 352.0;
-const HEIGHT: f64 = 476.0;
+const WIDTH: f64 = 330.0;
+const HEIGHT: f64 = 398.0;
 
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     // Create the WebView in setup, before Explorer can send the first click.

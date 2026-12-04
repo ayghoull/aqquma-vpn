@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as T from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { geoContains } from "d3-geo";
 import type {
   FeatureCollection,
@@ -272,31 +273,69 @@ export default function Globe(props: Props) {
     originMarker.position.copy(MOSCOW_POSITION);
     globe.add(originMarker);
     const emptyArc = own(new T.BufferGeometry());
-    const coreMaterial = own(
-      new T.MeshBasicMaterial({ color: accent, transparent: true }),
-    );
-    const glowMaterial = own(
-      new T.MeshBasicMaterial({
-        color: accent,
-        transparent: true,
-        opacity: 0.14,
-        depthWrite: false,
-      }),
-    );
+    const revealLimit = { value: 0 };
+    const arcLayers = [
+      { radius: 0.0026, opacity: 0.91, order: 2 },
+      { radius: 0.0065, opacity: 0.22, order: 1 },
+      { radius: 0.012, opacity: 0.07, order: 0 },
+    ].map(({ radius, opacity, order }) => {
+      const material = own(
+        new T.MeshBasicMaterial({
+          color: accent,
+          transparent: true,
+          depthWrite: false,
+          blending: order === 2 ? T.NormalBlending : T.AdditiveBlending,
+        }),
+      );
+      material.onBeforeCompile = (shader) => {
+        shader.uniforms.routeReveal = revealLimit;
+        shader.vertexShader = shader.vertexShader.replace(
+          "#include <uv_vertex>",
+          "#include <uv_vertex>\nvRouteProgress = uv.x;",
+        );
+        shader.vertexShader =
+          "varying float vRouteProgress;\n" + shader.vertexShader;
+        shader.fragmentShader =
+          "uniform float routeReveal;\nvarying float vRouteProgress;\n" +
+          shader.fragmentShader.replace(
+            "#include <alphatest_fragment>",
+            `if (vRouteProgress >= routeReveal) discard;
+            diffuseColor.a *= 1.0 - smoothstep(routeReveal - 0.025, routeReveal, vRouteProgress);
+            #include <alphatest_fragment>`,
+          );
+      };
+      const mesh = new T.Mesh(emptyArc, material);
+      mesh.renderOrder = order;
+      mesh.visible = false;
+      globe.add(mesh);
+      return { mesh, radius, opacity };
+    });
     const tracerMaterial = own(new T.MeshBasicMaterial({ color: accent }));
-    const core = new T.Mesh(emptyArc, coreMaterial);
-    const glow = new T.Mesh(emptyArc, glowMaterial);
     const tracer = new T.Mesh(
       own(new T.SphereGeometry(0.0065, 12, 8)),
       tracerMaterial,
     );
-    core.visible = glow.visible = tracer.visible = false;
-    globe.add(core, glow, tracer);
+    tracer.visible = false;
+    globe.add(tracer);
     const releaseArc = () => {
-      if (core.geometry === emptyArc) return;
-      core.geometry.dispose();
-      glow.geometry.dispose();
-      core.geometry = glow.geometry = emptyArc;
+      for (const { mesh } of arcLayers) {
+        if (mesh.geometry !== emptyArc) mesh.geometry.dispose();
+        mesh.geometry = emptyArc;
+      }
+    };
+    const makeArcs = (routes: RaisedRoute[]) => {
+      for (const { mesh, radius } of arcLayers) {
+        const tubes = routes.map(
+          (route) =>
+            new T.TubeGeometry(route, ROUTE_SEGMENTS, radius, TUBE_SIDES),
+        );
+        if (tubes.length === 1) {
+          mesh.geometry = tubes[0];
+        } else if (tubes.length > 1) {
+          mesh.geometry = mergeGeometries(tubes);
+          tubes.forEach((tube) => tube.dispose());
+        }
+      }
     };
     const atmosphereMat = own(
       new T.ShaderMaterial({
@@ -329,6 +368,9 @@ export default function Globe(props: Props) {
       lastFocusing = false,
       lastAspect = 0,
       route: RaisedRoute | null = null,
+      routeCount = 0,
+      locations: Server[] = [],
+      autoRotation = IDLE_ROTATION.clone(),
       fit: ReturnType<typeof fitRoute> | null = null,
       transitionStart = 0,
       focusProgress = 1,
@@ -431,8 +473,7 @@ export default function Globe(props: Props) {
           selectedMaterial,
           hoverMaterial,
           fillMaterial,
-          coreMaterial,
-          glowMaterial,
+          ...arcLayers.map(({ mesh }) => mesh.material),
           tracerMaterial,
         ].forEach((m) => m.color.set(p.accent));
         atmosphereMat.uniforms.tint.value.set(p.accent);
@@ -441,33 +482,41 @@ export default function Globe(props: Props) {
       }
       if (lastServers !== p.servers) {
         lastServers = p.servers;
-        const locations = new Map(
+        const byLocation = new Map(
           p.servers
-            .filter(hasRouteLocation)
+            .filter((server) => !server.isAuto && hasRouteLocation(server))
             .map((s) => [`${s.lat}:${s.lng}`, s]),
         );
-        const nextKey = [...locations.keys()].sort().join("|");
+        const nextKey = [...byLocation.keys()].sort().join("|");
         if (locationsKey !== nextKey) {
           locationsKey = nextKey;
+          locations = [...byLocation.values()];
           serverPoints.geometry.dispose();
           serverPoints.geometry = new T.BufferGeometry().setFromPoints(
-            [...locations.values()].map((s) => point(s.lat, s.lng, 1.012)),
+            locations.map((s) => point(s.lat, s.lng, 1.012)),
           );
         }
       }
 
       const reducedMotion = p.reduced || systemReduced.matches;
-      const server = p.servers.find(
-        (s) => s.id === p.selected && hasRouteLocation(s),
-      );
-      const focusing = p.phase !== "idle" && !!server;
-      const nextEndpointKey = server
-        ? JSON.stringify([server.id, server.lat, server.lng])
-        : "";
+      const selectedServer = p.servers.find((s) => s.id === p.selected);
+      const auto = selectedServer?.isAuto === true;
+      const server =
+        selectedServer && !auto && hasRouteLocation(selectedServer)
+          ? selectedServer
+          : undefined;
+      const focusing =
+        p.phase !== "idle" && (!!server || (auto && locations.length > 0));
+      const nextEndpointKey = auto
+        ? `auto:${locationsKey}`
+        : server
+          ? JSON.stringify([server.id, server.lat, server.lng])
+          : "";
       const endpointChanged = endpointKey !== nextEndpointKey;
       if (endpointChanged) {
         endpointKey = nextEndpointKey;
         releaseArc();
+        routeCount = 0;
         route = server
           ? new RaisedRoute(MOSCOW_DIRECTION, point(server.lat, server.lng))
           : null;
@@ -489,11 +538,12 @@ export default function Globe(props: Props) {
         if (!focusing) fadeStart = time;
       }
       if (viewChanged) {
-        const index = focusing
-          ? countries.findIndex((country) =>
-              geoContains(country, [server.lng, server.lat]),
-            )
-          : -1;
+        const index =
+          focusing && server
+            ? countries.findIndex((country) =>
+                geoContains(country, [server.lng, server.lat]),
+              )
+            : -1;
         activeBoundary.visible = fillPoints.visible = index >= 0;
         if (index >= 0) {
           activeBoundary.geometry = countryGeometries[index];
@@ -518,11 +568,31 @@ export default function Globe(props: Props) {
         : Math.min(1, (time - transitionStart) / ROUTE_DURATION_MS);
       focusProgress = Math.max(focusProgress, elapsed);
       const eased = 1 - (1 - focusProgress) ** 4;
-      if (focusing && fit) {
+      if (focusing && fit && route) {
         globe.quaternion.slerpQuaternions(startRotation, fit.rotation, eased);
         camera.position.z = T.MathUtils.lerp(
           startDistance,
           fit.distance,
+          eased,
+        );
+      } else if (focusing && auto) {
+        if (viewChanged) {
+          const center = locations
+            .reduce(
+              (direction, s) => direction.add(point(s.lat, s.lng)),
+              MOSCOW_DIRECTION.clone().multiplyScalar(locations.length),
+            )
+            .normalize();
+          autoRotation = new T.Quaternion()
+            .setFromRotationMatrix(
+              new T.Matrix4().lookAt(center, new T.Vector3(), TOUR_AXIS),
+            )
+            .invert();
+        }
+        globe.quaternion.slerpQuaternions(startRotation, autoRotation, eased);
+        camera.position.z = T.MathUtils.lerp(
+          startDistance,
+          Math.max(3, 2.85 / Math.min(camera.aspect, 1)),
           eased,
         );
       } else {
@@ -541,30 +611,31 @@ export default function Globe(props: Props) {
 
       let drawnSegments = 0;
       tracer.visible = false;
-      if (focusing && route && route.angle > MIN_ROUTE_ANGLE) {
-        if (core.geometry === emptyArc) {
-          core.geometry = new T.TubeGeometry(
-            route,
-            ROUTE_SEGMENTS,
-            0.0032,
-            TUBE_SIDES,
+      if (focusing) {
+        if (viewChanged && routeCount === 0) {
+          const routes = auto
+            ? locations.map(
+                (s) => new RaisedRoute(MOSCOW_DIRECTION, point(s.lat, s.lng)),
+              )
+            : route
+              ? [route]
+              : [];
+          const drawn = routes.filter(
+            (candidate) => candidate.angle > MIN_ROUTE_ANGLE,
           );
-          glow.geometry = new T.TubeGeometry(
-            route,
-            ROUTE_SEGMENTS,
-            0.008,
-            TUBE_SIDES,
-          );
+          routeCount = drawn.length;
+          makeArcs(drawn);
         }
         arcProgress = Math.max(arcProgress, elapsed);
         const reveal = 1 - (1 - arcProgress) ** 3;
-        drawnSegments = Math.floor(reveal * ROUTE_SEGMENTS);
-        const indexCount = drawnSegments * TUBE_SIDES * 6;
-        core.geometry.setDrawRange(0, indexCount);
-        glow.geometry.setDrawRange(0, indexCount);
+        revealLimit.value = reveal * 1.025;
+        drawnSegments = routeCount ? Math.floor(reveal * ROUTE_SEGMENTS) : 0;
         tracer.visible =
-          !reducedMotion && drawnSegments > 0 && drawnSegments < ROUTE_SEGMENTS;
-        if (tracer.visible)
+          !!route &&
+          !reducedMotion &&
+          drawnSegments > 0 &&
+          drawnSegments < ROUTE_SEGMENTS;
+        if (route && tracer.visible)
           route.getPointAt(drawnSegments / ROUTE_SEGMENTS, tracer.position);
       }
       const fadeOpacity = focusing
@@ -573,12 +644,15 @@ export default function Globe(props: Props) {
           ? 0
           : Math.max(0, 1 - (time - fadeStart) / 450);
       if (focusing) lastDrawnSegments = drawnSegments;
-      else if (fadeOpacity > 0 && core.geometry !== emptyArc)
+      else if (fadeOpacity > 0 && routeCount > 0)
         drawnSegments = lastDrawnSegments;
-      coreMaterial.opacity = fadeOpacity;
-      glowMaterial.opacity = 0.14 * fadeOpacity;
-      core.visible = glow.visible = drawnSegments > 0 && fadeOpacity > 0;
-      element.dataset.arcOpacity = (core.visible ? fadeOpacity : 0).toFixed(3);
+      const arcsVisible = drawnSegments > 0 && fadeOpacity > 0;
+      for (const { mesh, opacity } of arcLayers) {
+        mesh.material.opacity = opacity * fadeOpacity;
+        mesh.visible = arcsVisible;
+      }
+      element.dataset.arcCount = String(arcsVisible ? routeCount : 0);
+      element.dataset.arcOpacity = (arcsVisible ? fadeOpacity : 0).toFixed(3);
       element.dataset.arcProgress = arcProgress.toFixed(3);
       element.dataset.arcDrawCount = String(
         drawnSegments ? drawnSegments + 1 : 0,

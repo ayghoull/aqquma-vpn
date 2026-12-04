@@ -35,6 +35,7 @@ export interface CustomRule {
 export interface Routing {
   preset: "smart" | "blocked" | "global";
   blockAds: boolean;
+  torrentDirect: boolean;
   allowLan?: boolean;
   tunStack: "system" | "gvisor";
   custom: CustomRule[];
@@ -54,6 +55,8 @@ export interface Preferences {
   autostart: boolean;
   startupToTray: boolean;
   connectOnAutostart: boolean;
+  pingOnStartup: boolean;
+  autoRefreshSubscription: boolean;
   closeToTray: boolean;
   reduceMotion: boolean;
   autoReconnect: boolean;

@@ -146,6 +146,13 @@ try {
     0,
   );
   check("Routing and applications share a full-width page");
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Выбрать TUN" })
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  await page.getByRole("button", { name: "Выбрать системный прокси" }).click();
   await page
     .getByRole("button", { name: "Добавить программы", exact: true })
     .click();

@@ -39,6 +39,14 @@ export default function TrayPanel({
   const selected = chosen ?? active ?? servers[0];
   const title = (server: Server) =>
     server.isAuto ? autoServerTitle(server.name) : serverTitle(server);
+  const locationKey = (server: Server) =>
+    JSON.stringify([title(server), server.city, server.protocol]);
+  const locationCounts = new Map<string, number>();
+  for (const server of listed) {
+    if (server.isAuto) continue;
+    const key = locationKey(server);
+    locationCounts.set(key, (locationCounts.get(key) ?? 0) + 1);
+  }
   const connected = state.status === "connected";
   const connecting = state.status === "connecting";
   const disconnecting = state.status === "disconnecting";
@@ -159,19 +167,19 @@ export default function TrayPanel({
         {servers.length > 0 ? (
           <ul ref={profileList}>
             {listed.map((server) => {
-              const label = title(server);
-              const detail =
-                !server.isAuto && server.name !== label
+              const label =
+                (locationCounts.get(locationKey(server)) ?? 0) > 1
                   ? server.name
-                  : server.city;
-              const caption = [detail, server.protocol]
-                .filter(Boolean)
-                .join(" · ");
+                  : title(server);
+              const caption = server.isAuto
+                ? ""
+                : [server.city, server.protocol].filter(Boolean).join(" · ");
               return (
                 <li key={server.id}>
                   <button
                     type="button"
                     className="tray-popup-profile"
+                    title={server.isAuto ? label : server.name}
                     aria-pressed={server.id === selected?.id}
                     disabled={changing || operationBusy}
                     onClick={() =>
@@ -186,7 +194,7 @@ export default function TrayPanel({
                     </span>
                     <span className="tray-popup-profile-copy">
                       <strong>{label}</strong>
-                      <small title={caption}>{caption}</small>
+                      {caption && <small title={caption}>{caption}</small>}
                     </span>
                     <span
                       className={`tray-popup-latency ${server.ping == null ? "" : pingClass(server)}`}

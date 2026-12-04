@@ -461,7 +461,9 @@ fn migrates_old_preferences_without_losing_settings() {
     assert_eq!(p.accent, "teal");
     assert!(p.autostart);
     assert!(p.startup_to_tray);
-    assert!(!p.connect_on_autostart);
+    assert!(p.connect_on_autostart);
+    assert!(p.ping_on_startup && p.auto_refresh_subscription);
+    assert!(p.routing.torrent_direct);
     assert_eq!(p.mode, "tun");
     assert!(!p.close_to_tray);
     assert_eq!(p.routing.app_mode, "off");
@@ -589,7 +591,7 @@ fn disconnected_hysteria2_latency_uses_real_quic_without_tun() {
 #[test]
 fn per_application_choices_override_domains_only_on_tun() {
     let s = subscription::parse_link("trojan://test@vpn.example.com:443#Finland").unwrap();
-    let r:Routing=serde_json::from_value(json!({"preset":"global","appMode":"rules","apps":[{"name":"Chat","path":"C:/Programs/Chat/chat.exe","source":"path","action":"direct"},{"name":"Browser","path":"C:\\Browser\\browser.exe","source":"path","action":"proxy"}],"custom":[{"id":"1","kind":"domain_suffix","value":"example.com","action":"block"}]})).unwrap();
+    let r:Routing=serde_json::from_value(json!({"preset":"global","torrentDirect":false,"appMode":"rules","apps":[{"name":"Chat","path":"C:/Programs/Chat/chat.exe","source":"path","action":"direct"},{"name":"Browser","path":"C:\\Browser\\browser.exe","source":"path","action":"proxy"}],"custom":[{"id":"1","kind":"domain_suffix","value":"example.com","action":"block"}]})).unwrap();
     for mode in ["tun", "proxy"] {
         let c = routing::build(routing::ConfigInput {
             servers: std::slice::from_ref(&s),
@@ -632,6 +634,7 @@ fn application_routing_reaches_the_core_config() {
     for mode in ["include", "exclude", "rules"] {
         let r = Routing {
             app_mode: mode.into(),
+            torrent_direct: false,
             apps: vec![
                 crate::model::Application {
                     name: "Browser".into(),
@@ -716,6 +719,61 @@ fn application_routing_reaches_the_core_config() {
     };
     assert!(routing::validate(&r).is_err());
     clean(&dir);
+}
+
+#[test]
+fn torrent_bypass_respects_mode_and_explicit_rules() {
+    let server = subscription::parse_link("trojan://test@example.com:443#Finland").unwrap();
+    for (mode, enabled) in [("tun", true), ("proxy", true), ("tun", false)] {
+        let routing = Routing {
+            preset: "global".into(),
+            torrent_direct: enabled,
+            custom: vec![crate::model::CustomRule {
+                id: "block-tracker".into(),
+                kind: "domain_suffix".into(),
+                value: "tracker.example".into(),
+                action: "block".into(),
+            }],
+            ..Default::default()
+        };
+        let config = routing::build(routing::ConfigInput {
+            servers: std::slice::from_ref(&server),
+            selected: &server.id,
+            mode,
+            routing: &routing,
+            catalog: &Catalog::default(),
+            data: &root().join("binaries/geodata"),
+            proxy_port: 18080,
+            api_port: 19090,
+            secret: "test",
+        })
+        .unwrap();
+        let rules = config["route"]["rules"].as_array().unwrap();
+        let tracker = rules
+            .iter()
+            .position(|rule| rule["domain_suffix"][0] == "tracker.example")
+            .unwrap();
+        for rule in [
+            rules.iter().position(|r| r["protocol"] == "bittorrent"),
+            rules.iter().position(|r| {
+                r["process_path_regex"][0]
+                    .as_str()
+                    .is_some_and(|pattern| pattern.contains("qbittorrent"))
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            assert!(rule > tracker);
+            assert_eq!(rules[rule]["outbound"], "direct");
+        }
+        assert_eq!(rules.iter().any(|r| r["protocol"] == "bittorrent"), enabled);
+        assert_eq!(
+            rules.iter().any(|r| r.get("process_path_regex").is_some()),
+            enabled && mode == "tun"
+        );
+        assert_eq!(config["route"]["final"], "proxy");
+    }
 }
 
 #[test]

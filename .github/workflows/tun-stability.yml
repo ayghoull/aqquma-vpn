@@ -18,6 +18,8 @@ jobs:
       - run: npm ci
       - run: ./scripts/download-core.ps1
       - name: Rust regressions
+        env:
+          AQQUMA_TEST_LOGON_TASK: '1'
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --test-threads=1
       - name: Actual TUN on disposable runner only
         env:
