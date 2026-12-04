@@ -162,7 +162,7 @@ async function checkDirectTun() {
   }
 }
 
-function queryTunAddress(domain) {
+function queryTunAddress(domain, type = 1, expectAnswers = true) {
   const socket = dgram.createSocket("udp4");
   const query = Buffer.from([
     0x4a,
@@ -182,7 +182,7 @@ function queryTunAddress(domain) {
       .flatMap((label) => [label.length, ...Buffer.from(label)]),
     0,
     0,
-    1,
+    type,
     0,
     1,
   ]);
@@ -199,7 +199,8 @@ function queryTunAddress(domain) {
       ) {
         const code = reply.readUInt16BE(2) & 15;
         const count = reply.readUInt16BE(6);
-        if (code === 0 && count > 0) resolve(count);
+        if (code === 0 && (expectAnswers ? count > 0 : count === 0))
+          resolve(count);
         else
           reject(
             Error(
@@ -211,6 +212,43 @@ function queryTunAddress(domain) {
     socket.send(query, 53, "172.19.0.2");
     socket.once("close", () => clearTimeout(timer));
   }).finally(() => socket.close());
+}
+
+async function checkCachedYandexIpv6() {
+  const token = "/ci-yandex-" + crypto.randomUUID();
+  const logStart = clientLogs.length;
+  const tls = await import("node:tls");
+  const certificateAuthority = await fs.readFile(cert);
+  const status = await new Promise((resolve, reject) => {
+    const request = https.get(
+      {
+        hostname: "2001:db8::42",
+        servername: "yandex.ru",
+        path: token,
+        ca: certificateAuthority,
+        checkServerIdentity: (_, certificate) =>
+          tls.checkServerIdentity("localhost", certificate),
+        timeout: 6000,
+      },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      },
+    );
+    request.on("timeout", () =>
+      request.destroy(Error("Cached IPv6 TLS timed out")),
+    );
+    request.on("error", reject);
+  });
+  if (
+    status !== 204 ||
+    !received.has(token) ||
+    !clientLogs
+      .slice(logStart)
+      .includes("inbound connection to [2001:db8::42]:443")
+  ) {
+    throw Error("The TUN failed to recover cached IPv6 for yandex.ru");
+  }
 }
 
 async function checkBoundPing() {
@@ -415,6 +453,9 @@ try {
   await ready();
   report.compatibleHysteria2 = await request("hysteria2");
   report.compatibleDns = await queryTunAddress("yandex.ru");
+  report.compatibleYandexAaaa = await queryTunAddress("yandex.ru", 28, false);
+  await checkCachedYandexIpv6();
+  report.compatibleYandexCachedIpv6 = true;
   if (report.directHttps === "verified-tun-and-core-direct")
     await checkDirectTun();
   await stop(client);
