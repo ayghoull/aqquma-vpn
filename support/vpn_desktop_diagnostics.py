@@ -1,9 +1,31 @@
 """Exact AQQUMA HTTPS route to the loopback-only collector."""
 
 import http.client
+import os
 import re
+from hashlib import sha256
+from pathlib import Path
+
+from diagnostics_access import REPORT_ID, issue
 
 ENDPOINT = "/desktop/diagnostics-v1"
+
+
+def requested_report(request, head):
+    if not head or request.headers.get("Host", "").lower().split(":", 1)[0] != "sub.aqquma.online":
+        return None
+    report_id = request.headers.get("X-Aqquma-Diagnostics-Report", "")
+    return report_id if REPORT_ID.fullmatch(report_id) else None
+
+
+def grant(request, subscription, report_id, allow):
+    bucket = sha256(subscription.encode()).hexdigest()
+    if not allow(bucket, "desktop-diagnostics", 1 / 120, 6):
+        return request.reply(429, "", extra={"Retry-After": "120"}, head=True)
+    key = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "diagnostics-access.key").read_bytes()
+    if len(key) != 32:
+        return request.reply(503, "", head=True)
+    return request.reply(204, "", extra={"X-Aqquma-Diagnostics-Access": issue(key, report_id)}, head=True)
 
 
 def handles(request):
@@ -15,7 +37,7 @@ def handles(request):
 
 def submit(request):
     auth = request.headers.get("Authorization", "")
-    if not re.fullmatch(r"Bearer [0-9a-fA-F]{64}", auth):
+    if not re.fullmatch(r"Bearer (?:[0-9a-fA-F]{64}|r1\.[0-9]{1,12}\.[0-9a-f]{64})", auth):
         return request.reply(401, "")
     size = request.headers.get("Content-Length", "")
     if request.headers.get_content_type() != "application/json" or request.headers.get("Transfer-Encoding"):

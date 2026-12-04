@@ -71,6 +71,7 @@ pub async fn bounded_body(r: reqwest::Response) -> Result<Vec<u8>, String> {
 }
 fn request(
     client: &reqwest::Client,
+    method: reqwest::Method,
     url: Url,
     device: &str,
     json_profiles: bool,
@@ -91,7 +92,7 @@ fn request(
         )
     };
     client
-        .get(url)
+        .request(method, url)
         .header("User-Agent", ua)
         .header("Accept", accept)
         .header("X-Hwid", device)
@@ -111,14 +112,14 @@ async fn fetch_at(
 ) -> Result<Subscription, String> {
     const NETWORK_ERROR: &str =
         "Не удалось загрузить подписку. Проверьте интернет и доступность AQQUMA.";
-    let mut response = request(client, url.clone(), device, true)
+    let mut response = request(client, reqwest::Method::GET, url.clone(), device, true)
         .send()
         .await
         .map_err(|_| NETWORK_ERROR)?;
     if matches!(response.status().as_u16(), 406 | 415)
         && !response.headers().contains_key("x-subscription-error")
     {
-        response = request(client, url, device, false)
+        response = request(client, reqwest::Method::GET, url, device, false)
             .send()
             .await
             .map_err(|_| NETWORK_ERROR)?;
@@ -167,6 +168,47 @@ async fn fetch_at(
         &title,
         &info,
     )
+}
+
+pub async fn diagnostics_access(
+    client: &reqwest::Client,
+    raw: &str,
+    device: &str,
+    report: uuid::Uuid,
+) -> Result<String, &'static str> {
+    let url = validate_url(raw).map_err(|_| "Для отправки нужна подписка AQQUMA VPN")?;
+    let response = request(client, reqwest::Method::HEAD, url, device, false)
+        .header("X-Aqquma-Diagnostics-Report", report.to_string())
+        .send()
+        .await
+        .map_err(|_| "Не удалось связаться с сервером диагностики AQQUMA")?;
+    if response.headers().contains_key("x-subscription-error")
+        || matches!(response.status().as_u16(), 401 | 403 | 404 | 423)
+    {
+        return Err("Проверьте подписку AQQUMA VPN и лимит устройств");
+    }
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err("Слишком много отчётов. Повторите отправку позже.");
+    }
+    if response.status() != reqwest::StatusCode::NO_CONTENT {
+        return Err("Сервис диагностики AQQUMA временно недоступен");
+    }
+    response
+        .headers()
+        .get("x-aqquma-diagnostics-access")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| {
+            let Some((expiry, mac)) = value.strip_prefix("r1.").and_then(|s| s.split_once('.'))
+            else {
+                return false;
+            };
+            (1..=12).contains(&expiry.len())
+                && expiry.bytes().all(|b| b.is_ascii_digit())
+                && mac.len() == 64
+                && mac.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map(str::to_owned)
+        .ok_or("Сервер AQQUMA не выдал разрешение на отправку отчёта")
 }
 fn decode64(s: &str) -> Result<Vec<u8>, String> {
     let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
@@ -827,9 +869,15 @@ mod provider_tests {
     #[test]
     fn provider_request_identifies_aqquma_and_explicit_json_format() {
         let url = validate_url("https://sub.aqquma.online/abcdefghijklmnop").unwrap();
-        let req = request(&http_client().unwrap(), url, "fixture-device", true)
-            .build()
-            .unwrap();
+        let req = request(
+            &http_client().unwrap(),
+            reqwest::Method::GET,
+            url,
+            "fixture-device",
+            true,
+        )
+        .build()
+        .unwrap();
         let ua = req.headers()["User-Agent"].to_str().unwrap();
         assert!(ua.starts_with("AQQUMA/"));
         assert!(ua.contains("profile-format=incy-json"));

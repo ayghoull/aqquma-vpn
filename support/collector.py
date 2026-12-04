@@ -9,13 +9,14 @@ import time
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from diagnostics_access import ACCESS, REPORT_ID, valid
 
 PORT = 9109
 ENDPOINT = "/desktop/diagnostics-v1"
 MAX_BYTES = 16_384
 MAX_REPORTS = 500
 RETENTION = 14 * 24 * 3600
-REPORT_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+LEGACY_KEY = re.compile(r"[0-9a-fA-F]{64}")
 VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}(?:[-+][0-9A-Za-z.-]{1,24})?")
 CODES = {
     "core_ready", "exit_verified", "check_unreachable", "outbound_timeout",
@@ -70,9 +71,10 @@ def valid_report(report):
 
 
 class Inbox(HTTPServer):
-    def __init__(self, address, directory, token_digest):
+    def __init__(self, address, directory, token_digest, access_key):
         self.directory = directory
         self.token_digest = token_digest
+        self.access_key = access_key
         self.next_cleanup = 0
         super().__init__(address, Handler)
 
@@ -137,9 +139,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != ENDPOINT:
             return self.reply(404)
         header = self.headers.get("Authorization", "")
-        if not header.startswith("Bearer ") or not hmac.compare_digest(
-            sha256(header[7:].encode()).digest(), self.server.token_digest
-        ):
+        token = header.removeprefix("Bearer ") if header.startswith("Bearer ") else ""
+        legacy = LEGACY_KEY.fullmatch(token) and hmac.compare_digest(
+            sha256(token.encode()).digest(), self.server.token_digest
+        )
+        if not legacy and not ACCESS.fullmatch(token):
             return self.reply(401)
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
             return self.reply(415)
@@ -156,6 +160,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400)
         if len(data) != length or not valid_report(report):
             return self.reply(400)
+        if not legacy and not valid(self.server.access_key, report["id"], token):
+            return self.reply(401)
         self.server.save(report)
         self.reply(204)
 
@@ -165,4 +171,7 @@ if __name__ == "__main__":
     digest = bytes.fromhex(credential.read_text().strip())
     if len(digest) != sha256().digest_size:
         raise SystemExit("Некорректная конфигурация ключа диагностики")
-    Inbox(("127.0.0.1", PORT), Path(os.environ["STATE_DIRECTORY"]), digest).serve_forever()
+    key = credential.with_name("diagnostics-access.key").read_bytes()
+    if len(key) != 32:
+        raise SystemExit("Некорректная конфигурация доступа к диагностике")
+    Inbox(("127.0.0.1", PORT), Path(os.environ["STATE_DIRECTORY"]), digest, key).serve_forever()

@@ -3,6 +3,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 
+const YOUTUBE_DOMAINS: &[&str] = &[
+    "youtube.com",
+    "youtu.be",
+    "youtube-nocookie.com",
+    "youtubeeducation.com",
+    "googlevideo.com",
+    "ytimg.com",
+    "yt3.ggpht.com",
+    "youtubei.googleapis.com",
+    "youtube.googleapis.com",
+];
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Catalog {
@@ -267,6 +279,13 @@ pub fn build(input: ConfigInput<'_>) -> Result<Value, String> {
         rules.push(json!({"rule_set":["ads"],"action":"reject"}));
         dns_rules.push(json!({"rule_set":["ads"],"action":"reject"}));
     }
+    // Keep YouTube's frontend, API and media on the same exit. HTTP/3 over
+    // a UDP relay can stall, so in TUN let the browser fall back to HTTPS/TCP.
+    if mode == "tun" {
+        rules.push(json!({"inbound":["tun-in"],"network":"udp","port":443,"domain_suffix":YOUTUBE_DOMAINS,"action":"reject","no_drop":true}));
+    }
+    rules.push(json!({"domain_suffix":YOUTUBE_DOMAINS,"action":"route","outbound":"proxy"}));
+    dns_rules.push(json!({"domain_suffix":YOUTUBE_DOMAINS,"action":"route","server":"secure"}));
     if r.preset == "smart" {
         for (tag, file) in [
             ("regional-domains", "geosite-category-ru.srs"),
@@ -383,5 +402,57 @@ mod tests {
         })
         .unwrap();
         assert_eq!(c["route"]["final"], "direct");
+    }
+
+    #[test]
+    fn youtube_uses_one_exit_and_dns_before_regional_rules() {
+        let mut old = Catalog::default();
+        old.blocked_suffixes.retain(|d| d == "youtube.com");
+        let s = crate::subscription::parse_link("trojan://fixture@vpn.example.com:443#Fixture")
+            .unwrap();
+        for mode in ["tun", "proxy"] {
+            for preset in ["smart", "blocked", "global"] {
+                let config = build(ConfigInput {
+                    servers: std::slice::from_ref(&s),
+                    selected: &s.id,
+                    mode,
+                    routing: &Routing {
+                        preset: preset.into(),
+                        ..Default::default()
+                    },
+                    catalog: &old,
+                    data: Path::new("unused"),
+                    proxy_port: 18080,
+                    api_port: 19090,
+                    secret: "fixture",
+                })
+                .unwrap();
+                let routing = config["route"]["rules"].as_array().unwrap();
+                let domains = json!(YOUTUBE_DOMAINS);
+                let proxy = routing
+                    .iter()
+                    .position(|rule| {
+                        rule["domain_suffix"] == domains && rule["outbound"] == "proxy"
+                    })
+                    .unwrap();
+                let udp = routing
+                    .iter()
+                    .position(|rule| rule["domain_suffix"] == domains && rule["network"] == "udp");
+                assert_eq!(udp.is_some(), mode == "tun");
+                if let Some(udp) = udp {
+                    assert!(udp < proxy);
+                    assert_eq!(routing[udp]["port"], 443);
+                    assert_eq!(routing[udp]["inbound"], json!(["tun-in"]));
+                }
+                assert_eq!(config["dns"]["rules"][0]["domain_suffix"], domains);
+                assert_eq!(config["dns"]["rules"][0]["server"], "secure");
+                if preset == "smart" {
+                    assert!(routing
+                        .iter()
+                        .skip(proxy)
+                        .any(|rule| rule["rule_set"][0] == "regional-domains"));
+                }
+            }
+        }
     }
 }
