@@ -73,7 +73,12 @@ where
     const NO_ADDRESS: &str = "Не удалось получить публичный адрес VPN-сервера";
     let mut selected: Vec<_> = servers
         .iter_mut()
-        .filter(|s| (s.provider_json || s.is_auto) && only.is_none_or(|id| s.id == id))
+        .filter(|s| {
+            only.is_none_or(|id| s.id == id)
+                && (s.provider_json
+                    || s.is_auto
+                    || crate::hybrid::tcp_reality_uses_xray(&s.outbound))
+        })
         .collect();
     let mut hosts = HashSet::new();
     for server in &mut selected {
