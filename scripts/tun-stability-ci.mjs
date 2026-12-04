@@ -85,8 +85,8 @@ let server,
   clientLogs = "",
   relayLogs = "",
   allLogs = "";
-const start = (name) => {
-  const c = spawn(bin, ["run", "-c", path.join(dir, `${name}.json`)], {
+const start = (name, suffix = "") => {
+  const c = spawn(bin, ["run", "-c", path.join(dir, `${name}${suffix}.json`)], {
     windowsHide: true,
     stdio: ["ignore", "ignore", "pipe"],
   });
@@ -271,7 +271,7 @@ const ready = async () => {
   }
   throw Error("TUN readiness timeout: " + clientLogs.slice(-1600));
 };
-const request = async () => {
+const request = async (protocol = "trojan") => {
   const token = "/ci-" + crypto.randomUUID();
   const relayStart = relayLogs.length,
     clientStart = clientLogs.length;
@@ -313,7 +313,7 @@ const request = async () => {
         clientLogs.slice(-2200),
     );
   const logs = clientLogs.slice(clientStart);
-  if (!correlatedTunRelay(logs, relayLogs.slice(relayStart)))
+  if (!correlatedTunRelay(logs, relayLogs.slice(relayStart), protocol))
     throw Error(
       "Missing correlated tun-in -> Trojan -> relay evidence: " +
         logs +
@@ -348,7 +348,7 @@ try {
       },
     },
   );
-  for (const name of ["client", "server"])
+  for (const name of ["client", "server", "client-hy2", "server-hy2"])
     execFileSync(bin, ["check", "-c", path.join(dir, name + ".json")], {
       stdio: "inherit",
       windowsHide: true,
@@ -408,6 +408,18 @@ try {
     await restored();
     report.crashes++;
   }
+  await stop(server);
+  clientLogs = "";
+  server = start("server", "-hy2");
+  client = start("client", "-hy2");
+  await ready();
+  report.compatibleHysteria2 = await request("hysteria2");
+  report.compatibleDns = await queryTunAddress("yandex.ru");
+  if (report.directHttps === "verified-tun-and-core-direct")
+    await checkDirectTun();
+  await stop(client);
+  client = null;
+  await restored();
   report.passed = true;
 } catch (error) {
   report.error = String(error);

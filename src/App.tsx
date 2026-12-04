@@ -927,10 +927,23 @@ function MainApp() {
                   )}
                   {page === "logs" && (
                     <JournalPanel
-                      key={state.connectionGeneration}
                       state={state}
                       busy={working}
                       onClear={() => run("clear_logs")}
+                      onRecord={() =>
+                        save({
+                          recordConnections:
+                            !state.preferences.recordConnections,
+                        })
+                      }
+                      onSend={() =>
+                        run<void>(
+                          "send_connection_report",
+                          undefined,
+                          "Журнал принят сервером",
+                        )
+                      }
+                      canSend={native && nativePreview === false}
                     />
                   )}
                   {page === "settings" && (
@@ -1094,6 +1107,38 @@ function MainApp() {
                               busy={working}
                             />
                           )}
+                          {state.preferences.mode === "tun" && (
+                            <div className="setting-row">
+                              <div>
+                                <strong>Стек TUN</strong>
+                                <p>
+                                  Совместимый стек помогает при сбросах
+                                  соединения в Windows.
+                                </p>
+                              </div>
+                              <Select
+                                label="Стек TUN"
+                                value={
+                                  state.preferences.routing.tunStack || "system"
+                                }
+                                onChange={(tunStack) =>
+                                  save({
+                                    routing: {
+                                      ...state.preferences.routing,
+                                      tunStack,
+                                    },
+                                  })
+                                }
+                                options={[
+                                  { value: "system", label: "Системный" },
+                                  {
+                                    value: "gvisor",
+                                    label: "Совместимый (gVisor)",
+                                  },
+                                ]}
+                              />
+                            </div>
+                          )}
                           {state.preferences.mode === "tun" && !admin && (
                             <div className="permission-note">
                               <ShieldCheck size={17} />
@@ -1235,8 +1280,8 @@ function MainApp() {
                               <p>
                                 Версии, режим VPN и коды ошибок отправляются в
                                 закрытый журнал AQQUMA. Для отправки нужна
-                                действующая подписка. Адреса, ссылки и ключи
-                                в отчёт не входят.
+                                действующая подписка. Адреса, ссылки и ключи в
+                                отчёт не входят.
                               </p>
                             </div>
                             <Toggle

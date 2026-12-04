@@ -61,6 +61,9 @@ fn validate_domain(d: &str) -> Result<(), String> {
     Ok(())
 }
 pub fn validate(r: &Routing) -> Result<(), String> {
+    if !matches!(r.tun_stack.as_str(), "system" | "gvisor") {
+        return Err("Неизвестный стек TUN".into());
+    }
     if !["off", "include", "exclude", "rules"].contains(&r.app_mode.as_str()) || r.apps.len() > 256
     {
         return Err("Некорректный режим или больше 256 приложений".into());
@@ -317,7 +320,7 @@ pub fn build(input: ConfigInput<'_>) -> Result<Value, String> {
     match mode {
         "proxy" | "proxy-only" => {}
         "tun" => {
-            inbounds.push(json!({"type":"tun","tag":"tun-in","interface_name":"AQQUMA","address":["172.19.0.1/30","fdfe:dcba:9876::1/126"],"mtu":1500,"auto_route":true,"strict_route":true,"stack":"system"}));
+            inbounds.push(json!({"type":"tun","tag":"tun-in","interface_name":"AQQUMA","address":["172.19.0.1/30","fdfe:dcba:9876::1/126"],"mtu":1500,"auto_route":true,"strict_route":true,"stack":r.tun_stack}));
         }
         _ => return Err("Неизвестный системный режим".into()),
     };

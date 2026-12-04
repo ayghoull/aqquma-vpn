@@ -13,7 +13,7 @@ from diagnostics_access import ACCESS, REPORT_ID, valid
 
 PORT = 9109
 ENDPOINT = "/desktop/diagnostics-v1"
-MAX_BYTES = 16_384
+MAX_BYTES = 131_072
 MAX_REPORTS = 500
 RETENTION = 14 * 24 * 3600
 LEGACY_KEY = re.compile(r"[0-9a-fA-F]{64}")
@@ -26,6 +26,14 @@ CODES = {
 }
 PATHS = {"direct", "vless", "xray_bridge", "hysteria2", "dns", "other"}
 PROTOCOLS = {"auto", "vless", "vless_reality", "hysteria2", "vmess", "trojan", "shadowsocks"}
+CONNECTION_PATHS = {"direct", "proxy", "dns", "block", "tun_probe", "local_proxy_probe"}
+TRANSPORTS = {"direct", "socks", "vless", "vmess", "trojan", "hysteria2", "shadowsocks", "other"}
+CONNECTION_ERRORS = {
+    "connection_reset", "connection_refused", "dns_timeout", "dns_error", "timeout",
+    "network_unreachable", "certificate_error", "handshake_error", "rule_rejected",
+    "closed", "connect_error", "io_error", "probe_unavailable", "other_error",
+}
+HOSTNAME = re.compile(r"[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+")
 
 
 def matching(value, pattern):
@@ -47,15 +55,57 @@ def valid_event(event):
     )
 
 
-def valid_report(report):
-    if not isinstance(report, dict) or report.keys() != {
-        "schema", "id", "app", "sing_box", "xray", "mode", "routing", "status",
-        "verified", "auto_reconnect", "protocol", "country", "events",
+def valid_connection(entry):
+    if not isinstance(entry, dict) or entry.keys() != {
+        "session", "id", "time", "domain", "port", "path", "transport", "rule", "error", "httpStatus"
     }:
         return False
+    for key in ("session", "id", "time"):
+        if type(entry[key]) is not int or not 0 <= entry[key] < 2**64:
+            return False
+    for key, maximum in (("port", 65535), ("rule", 65535), ("httpStatus", 599)):
+        if entry[key] is not None and (type(entry[key]) is not int or not 0 <= entry[key] <= maximum):
+            return False
+    domain = entry["domain"]
     return (
-        type(report["schema"]) is int and report["schema"] == 1
-        and matching(report["id"], REPORT_ID)
+        (domain is None or (
+            isinstance(domain, str) and len(domain) <= 253 and matching(domain, HOSTNAME)
+            and any(c.isalpha() for c in domain)
+        ))
+        and (entry["path"] is None or one_of(entry["path"], CONNECTION_PATHS))
+        and (entry["transport"] is None or one_of(entry["transport"], TRANSPORTS))
+        and (entry["error"] is None or one_of(entry["error"], CONNECTION_ERRORS))
+    )
+
+
+def valid_details(details):
+    return (
+        isinstance(details, dict)
+        and details.keys() == {"tun_stack", "application_rules", "connections"}
+        and one_of(details["tun_stack"], {"system", "gvisor"})
+        and one_of(details["application_rules"], {"off", "rules", "include", "exclude"})
+        and isinstance(details["connections"], list) and 1 <= len(details["connections"]) <= 256
+        and all(valid_connection(entry) for entry in details["connections"])
+    )
+
+
+def valid_report(report):
+    fields = {
+        "schema", "id", "app", "sing_box", "xray", "mode", "routing", "status",
+        "verified", "auto_reconnect", "protocol", "country", "events",
+    }
+    if not isinstance(report, dict) or type(report.get("schema")) is not int:
+        return False
+    if report["schema"] == 2:
+        fields.add("details")
+        if not valid_details(report.get("details")):
+            return False
+    elif report["schema"] != 1:
+        return False
+    if report.keys() != fields:
+        return False
+    return (
+        matching(report["id"], REPORT_ID)
         and matching(report["app"], VERSION)
         and (report["sing_box"] is None or matching(report["sing_box"], VERSION))
         and (report["xray"] is None or matching(report["xray"], VERSION))
@@ -160,6 +210,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400)
         if len(data) != length or not valid_report(report):
             return self.reply(400)
+        if report["schema"] == 1 and length > 16_384:
+            return self.reply(413)
         if not legacy and not valid(self.server.access_key, report["id"], token):
             return self.reply(401)
         self.server.save(report)

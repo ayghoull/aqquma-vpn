@@ -36,6 +36,7 @@ export interface Routing {
   preset: "smart" | "blocked" | "global";
   blockAds: boolean;
   allowLan?: boolean;
+  tunStack: "system" | "gvisor";
   custom: CustomRule[];
   appMode: "off" | "include" | "exclude" | "rules";
   apps: Application[];
@@ -59,6 +60,7 @@ export interface Preferences {
   autoCheckUpdates: boolean;
   autoUpdate: boolean;
   sendDiagnostics: boolean;
+  recordConnections: boolean;
   favorites: string[];
   serverSort: "subscription" | "latency" | "location";
   soundProfile: "off" | "air" | "glass" | "digital" | "soft";
@@ -86,6 +88,18 @@ export interface LogEntry {
   level: string;
   message: string;
   connectionGeneration: number;
+}
+export interface ConnectionLogEntry {
+  session: number;
+  id: number;
+  time: number;
+  domain: string | null;
+  destination?: string;
+  port: number | null;
+  path: string | null;
+  transport: string | null;
+  rule: number | null;
+  error: string | null;
 }
 export interface Snapshot {
   status:

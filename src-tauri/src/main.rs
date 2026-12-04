@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod applications;
+mod connection_log;
 mod core;
 mod diagnostics;
 mod elevation;
@@ -320,6 +321,7 @@ async fn save_preferences(
     }
     let restart = e.status == "connected"
         && (preferences.mode != e.prefs.mode
+            || preferences.record_connections != e.prefs.record_connections
             || serde_json::to_value(&preferences.routing).unwrap()
                 != serde_json::to_value(&e.prefs.routing).unwrap());
     if restart {
@@ -526,6 +528,9 @@ fn main() {
             clear_logs,
             support_reports::set_diagnostics_enabled,
             support_reports::send_diagnostics,
+            support_reports::send_connection_report,
+            connection_log::get_connection_log,
+            connection_log::clear_connection_log,
             environment,
             restart_as_admin,
             window_control,

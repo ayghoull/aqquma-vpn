@@ -121,39 +121,42 @@ fn write_isolated_ci_tun_fixture() {
         .parent()
         .unwrap()
         .join("tests/fixtures/localhost-key.pem");
-    let mut node = subscription::parse_link(
-        "trojan://ci-synthetic-password@example.com:443?sni=localhost#CI-Fixture",
-    )
-    .unwrap();
-    node.outbound["server"] = json!("127.0.0.1");
-    node.outbound["server_port"] = json!(peer);
-    node.outbound["tls"]["certificate"] = json!([std::fs::read_to_string(&cert).unwrap()]);
-    let mut config = routing::build(routing::ConfigInput {
-        servers: std::slice::from_ref(&node),
-        selected: &node.id,
-        mode: "tun",
-        routing: &Routing {
-            preset: "smart".into(),
-            custom: vec![crate::model::CustomRule {
-                id: "ci-direct-control".into(),
-                kind: "ip_cidr".into(),
-                value: "1.1.1.1/32".into(),
-                action: "direct".into(),
-            }],
-            ..Default::default()
-        },
-        catalog: &Catalog::default(),
-        data: &root().join("binaries/geodata"),
-        proxy_port: mixed,
-        api_port: api,
-        secret: "ci-local-api",
-    })
-    .unwrap();
-    config["inbounds"][1]["interface_name"] = json!("AQQUMA-CI");
-    config["log"] = json!({"level":"info","timestamp":false,"disabled":false});
-    let server = json!({"log":{"level":"info","timestamp":false},"inbounds":[{"type":"trojan","tag":"ci-relay","listen":"127.0.0.1","listen_port":peer,"users":[{"password":"ci-synthetic-password"}],"tls":{"enabled":true,"certificate_path":cert,"key_path":key}}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rules":[{"ip_cidr":["198.51.100.42/32"],"action":"route","outbound":"direct","override_address":"127.0.0.1","override_port":target}],"final":"direct","auto_detect_interface":true}});
-    std::fs::write(dir.join("client.json"), config.to_string()).unwrap();
-    std::fs::write(dir.join("server.json"), server.to_string()).unwrap();
+    for (protocol, stack, suffix) in [("trojan", "system", ""), ("hysteria2", "gvisor", "-hy2")] {
+        let mut node = subscription::parse_link(&format!(
+            "{protocol}://ci-synthetic-password@example.com:443?sni=localhost#CI-Fixture"
+        ))
+        .unwrap();
+        node.outbound["server"] = json!("127.0.0.1");
+        node.outbound["server_port"] = json!(peer);
+        node.outbound["tls"]["certificate"] = json!([std::fs::read_to_string(&cert).unwrap()]);
+        let mut config = routing::build(routing::ConfigInput {
+            servers: std::slice::from_ref(&node),
+            selected: &node.id,
+            mode: "tun",
+            routing: &Routing {
+                preset: "smart".into(),
+                tun_stack: stack.into(),
+                custom: vec![crate::model::CustomRule {
+                    id: "ci-direct-control".into(),
+                    kind: "ip_cidr".into(),
+                    value: "1.1.1.1/32".into(),
+                    action: "direct".into(),
+                }],
+                ..Default::default()
+            },
+            catalog: &Catalog::default(),
+            data: &root().join("binaries/geodata"),
+            proxy_port: mixed,
+            api_port: api,
+            secret: "ci-local-api",
+        })
+        .unwrap();
+        config["inbounds"][1]["interface_name"] = json!("AQQUMA-CI");
+        config["log"] = json!({"level":"info","timestamp":false,"disabled":false});
+        let server = json!({"log":{"level":"info","timestamp":false},"inbounds":[{"type":protocol,"tag":"ci-relay","listen":"127.0.0.1","listen_port":peer,"users":[{"password":"ci-synthetic-password"}],"tls":{"enabled":true,"certificate_path":cert,"key_path":key}}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rules":[{"ip_cidr":["198.51.100.42/32"],"action":"route","outbound":"direct","override_address":"127.0.0.1","override_port":target}],"final":"direct","auto_detect_interface":true}});
+        std::fs::write(dir.join(format!("client{suffix}.json")), config.to_string()).unwrap();
+        std::fs::write(dir.join(format!("server{suffix}.json")), server.to_string()).unwrap();
+    }
 }
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

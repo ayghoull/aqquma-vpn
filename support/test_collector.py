@@ -55,7 +55,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(self.request(report={**report, "raw": "secret.example"}), 400)
         self.assertEqual(self.request(report={**report, "mode": ["tun"]}), 400)
         self.assertEqual(self.request(report={**report, "events": [{"path": "secret.example"}]}), 400)
-        self.assertEqual(self.request(report={**report, "app": "x" * 17000}), 413)
+        self.assertEqual(self.request(report={**report, "app": "x" * 132000}), 413)
         self.assertEqual(self.request(report=report), 204)
         self.assertEqual(self.request(report=report), 204)
         saved, = self.directory.glob("*.json")
@@ -75,6 +75,17 @@ class CollectorTest(unittest.TestCase):
         saved, = self.directory.glob("*.json")
         self.assertEqual(json.loads(saved.read_text())["report"], report)
         self.assertFalse(valid(ACCESS_KEY, report_id, issue(ACCESS_KEY, report_id, now=200), now=100))
+
+    def test_detailed_report_accepts_sanitized_rows(self):
+        report = synthetic_report()
+        row = dict(session=1, id=1, time=1, domain="yandex.ru", port=443, path="tun_probe",
+                   transport=None, rule=None, error="connection_reset", httpStatus=None)
+        report.update(schema=2, details=dict(tun_stack="gvisor", application_rules="off", connections=[row]))
+        for field in ("destination", "processPath", "url"):
+            row[field] = "private"
+            self.assertEqual(self.request(report=report), 400)
+            del row[field]
+        self.assertEqual(self.request(report=report), 204)
 
 
 if __name__ == "__main__":
