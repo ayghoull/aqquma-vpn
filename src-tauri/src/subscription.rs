@@ -8,7 +8,7 @@ use base64::{
 };
 use futures_util::StreamExt;
 use percent_encoding::percent_decode_str;
-pub(crate) use provider::{pin_endpoints, public_endpoints};
+pub(crate) use provider::{pin_endpoints, pin_with, public_endpoints};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, time::Duration};

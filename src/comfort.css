@@ -733,33 +733,6 @@ dialog::backdrop {
   font-size: 14px;
   line-height: 1.8;
 }
-.tray-heading .brand > span {
-  font-size: 16px;
-}
-.tray-state {
-  font-family: "Inter Variable", sans-serif;
-  font-size: 14px;
-}
-.tray-servers > button > span:nth-child(2) {
-  font-size: 14px;
-}
-.tray-servers small {
-  font-family: "Inter Variable", sans-serif;
-  font-size: 14px;
-}
-.tray-servers > p,
-.tray-error {
-  font-family: "Inter Variable", sans-serif;
-  font-size: 14px;
-  line-height: 1.7;
-}
-.tray-actions .text-button {
-  font-size: 14px;
-}
-.tray-panel {
-  background: linear-gradient(130deg, #24343be8, #131d28e8);
-  backdrop-filter: blur(35px);
-}
 .applications-policy {
   display: flex;
   align-items: center;

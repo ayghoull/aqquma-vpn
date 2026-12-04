@@ -94,28 +94,76 @@
   }
 }
 
-.server-main {
-  align-items: center;
+.server-list {
+  gap: 3px;
 }
-.server-info {
+.server-list .server-row {
+  margin-bottom: 0;
+  border-radius: 10px;
+}
+.server-list .server-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  gap: 2px 9px;
+  min-height: 60px;
+  padding: 8px 9px;
+}
+.server-main > :first-child {
+  grid-row: 1 / 3;
+}
+.server-main .server-info {
+  display: contents;
+}
+.server-main .server-location {
+  grid-column: 2 / 4;
+  grid-row: 1;
+}
+.server-main .server-details {
+  grid-column: 2;
+  grid-row: 2;
+}
+.server-main .ping {
+  grid-column: 3;
+  grid-row: 2;
+  justify-self: end;
+}
+.server-location,
+.server-details {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   min-width: 0;
 }
-.server-info > small.server-city,
-.server-info > small.server-protocol {
-  display: block;
+.server-location > strong,
+.server-location > small,
+.server-details > small {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.server-location > strong {
+  max-width: 100%;
+}
+.server-location > small {
+  flex: 1;
+}
+.server-location > small,
+.server-details > small {
   font-family: "Inter Variable", sans-serif;
   font-size: 14px;
   line-height: 1.4;
-  margin-top: 3px;
 }
-.server-info > small.server-city {
-  color: #9aa8ae;
+.server-city {
+  color: #a4b2b8;
 }
-.server-info > small.server-protocol {
-  color: #73898d;
+.server-protocol {
+  color: #899da2;
+}
+.server-capacity {
+  flex-shrink: 0;
+  color: #899da2;
 }
 .ping {
   align-self: center;

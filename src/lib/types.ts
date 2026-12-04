@@ -48,6 +48,8 @@ export interface Application {
 export interface Preferences {
   mode: "proxy" | "tun";
   autostart: boolean;
+  startupToTray: boolean;
+  connectOnAutostart: boolean;
   closeToTray: boolean;
   reduceMotion: boolean;
   autoReconnect: boolean;

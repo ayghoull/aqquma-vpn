@@ -201,8 +201,7 @@ time {
 }
 .header-status i,
 .hero-connection > span,
-.globe-caption span > i,
-.tray-state > span {
+.globe-caption span > i {
   display: block;
   flex-shrink: 0;
   width: 4px;
@@ -1917,104 +1916,6 @@ dialog::backdrop {
   font-size: 14px;
   text-align: center;
   color: #5e718c;
-}
-.tray-panel {
-  height: 100%;
-  padding: 18px;
-  background: linear-gradient(130deg, #14171d, #0c1017);
-  border: 1px solid #ffffff12;
-  border-radius: 14px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-.tray-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.tray-heading .brand img {
-  width: 28px;
-  height: 28px;
-}
-.tray-heading .brand > span {
-  font-size: 15px;
-}
-.tray-heading .brand-vpn {
-  font-size: 14px;
-}
-.tray-state {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 14px;
-  color: #7f8ba0;
-  padding: 20px 3px 13px;
-}
-.tray-state > span {
-  width: 4px;
-  height: 4px;
-}
-.tray-servers {
-  flex: 1;
-  overflow-y: auto;
-  margin-bottom: 15px;
-}
-.tray-servers > button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 10px 8px;
-  width: 100%;
-  border-radius: 8px;
-  text-align: left;
-}
-.tray-servers > button.selected {
-  background: #ffffff06;
-}
-.tray-servers > button:hover {
-  background: #ffffff0a;
-}
-.tray-servers > button > span:nth-child(2) {
-  flex: 1;
-  font-size: 14px;
-  min-width: 0;
-}
-.tray-servers small {
-  display: block;
-  font-size: 14px;
-  color: #697b95;
-  margin-top: 4px;
-}
-.tray-servers > button > svg {
-  color: var(--accent);
-}
-.tray-servers > p {
-  font-size: 14px;
-  padding: 20px 5px;
-  text-align: center;
-  color: #7285a1;
-}
-.tray-actions {
-  display: grid;
-  justify-items: center;
-  gap: 12px;
-}
-.tray-actions .button {
-  min-height: 36px;
-  font-size: 14px;
-}
-.tray-actions .text-button {
-  font-size: 14px;
-}
-.tray-error {
-  font-size: 14px;
-  color: #d49fb3;
-  line-height: 1.6;
-  max-height: 45px;
-  overflow: auto;
-  text-align: center;
-  margin-top: 10px;
 }
 .spin {
   animation: spin 1s linear infinite;

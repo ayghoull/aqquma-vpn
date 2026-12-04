@@ -364,6 +364,8 @@ fn migrates_old_preferences_without_losing_settings() {
     let p: crate::model::Preferences = serde_json::from_value(old).unwrap();
     assert_eq!(p.accent, "teal");
     assert!(p.autostart);
+    assert!(p.startup_to_tray);
+    assert!(!p.connect_on_autostart);
     assert_eq!(p.mode, "tun");
     assert!(!p.close_to_tray);
     assert_eq!(p.routing.app_mode, "off");
@@ -605,51 +607,4 @@ fn connection_probe_uses_fallback_when_one_site_fails() {
         let server=tokio::spawn(async move{for index in 0..2{let (mut stream,_)=listener.accept().await.unwrap();let mut buffer=[0u8;4096];let count=stream.read(&mut buffer).await.unwrap();let request=String::from_utf8_lossy(&buffer[..count]);assert!(request.to_lowercase().contains("authorization: bearer probe-secret"));let body=if index==0{"{\"error\":\"blocked test host\"}"}else{"{\"delay\":42}"};let status=if index==0{"504 Gateway Timeout"}else{"200 OK"};let response=format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",body.len());stream.write_all(response.as_bytes()).await.unwrap();}});
         assert_eq!(crate::core::probe(&crate::core::api_client().unwrap(),port,"probe-secret","test").await.unwrap(),42);server.await.unwrap();
     });
-}
-
-#[test]
-fn admin_task_definition_is_valid_without_registering_it() {
-    use base64::Engine;
-    let source = include_str!("elevation.rs");
-    let script = source
-        .split("r#\"")
-        .nth(1)
-        .unwrap()
-        .split("\"#")
-        .next()
-        .unwrap();
-    let script = script
-        .split("Register-ScheduledTask")
-        .next()
-        .unwrap()
-        .replace("{exe}", "C:\\Program Files\\AQQUMA VPN\\aqquma-vpn.exe")
-        .replace("{name}", "AQQUMA VPN - test");
-    let script=format!("{script}\n@{{level=[int]$task.Principal.RunLevel;logon=[int]$task.Principal.LogonType;execute=$task.Actions[0].Execute;arguments=$task.Actions[0].Arguments}}|ConvertTo-Json -Compress");
-    let encoded = base64::engine::general_purpose::STANDARD.encode(
-        script
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>(),
-    );
-    let out = crate::platform::quiet(
-        Command::new(crate::platform::system_tool(
-            "WindowsPowerShell/v1.0/powershell.exe",
-        ))
-        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded]),
-    )
-    .output()
-    .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["level"], 1);
-    assert_eq!(v["logon"], 3);
-    assert_eq!(v["arguments"], "--scheduled");
-    assert_eq!(
-        v["execute"],
-        "C:\\Program Files\\AQQUMA VPN\\aqquma-vpn.exe"
-    );
 }

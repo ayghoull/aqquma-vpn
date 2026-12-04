@@ -1,6 +1,7 @@
-use crate::{model::Server, platform::ProcessJob};
+use crate::{model::Server, platform::ProcessJob, probe_network::ProbeNetwork};
 use serde_json::{json, Value};
 use std::{
+    net::IpAddr,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -155,6 +156,49 @@ pub fn config(
     }
     Ok(Some((conf, ports)))
 }
+
+fn bind_probe_outbounds(config: &mut Value, network: &ProbeNetwork) -> Result<(), String> {
+    let outbounds = config["outbounds"]
+        .as_array_mut()
+        .ok_or("Нет профилей проверки Xray")?;
+    for outbound in outbounds {
+        let address = [
+            "/settings/address",
+            "/settings/vnext/0/address",
+            "/settings/servers/0/address",
+        ]
+        .into_iter()
+        .find_map(|path| outbound.pointer(path).and_then(Value::as_str))
+        .and_then(|host| host.parse::<IpAddr>().ok())
+        .ok_or("Нет закреплённого адреса проверки Xray")?;
+        if let Some(name) = network.interface_name(address).map_err(|e| e.to_string())? {
+            outbound["streamSettings"]["sockopt"]["interface"] = json!(name);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn xray_probe_group_binds_each_numeric_peer_to_its_family_interface() {
+    let network = ProbeNetwork::fixture(Some("Internet IPv4"), Some("Internet IPv6"));
+    let mut group = json!({"outbounds":[
+        {"protocol":"hysteria", "settings":{"address":"1.1.1.1"}, "streamSettings":{"sockopt":{"domainStrategy":"UseIP"}}},
+        {"protocol":"vless", "settings":{"vnext":[{"address":"2606:4700:4700::1111"}]}, "streamSettings":{"security":"reality"}}
+    ]});
+    bind_probe_outbounds(&mut group, &network).unwrap();
+    assert_eq!(
+        group["outbounds"][0]["streamSettings"]["sockopt"]["interface"],
+        "Internet IPv4"
+    );
+    assert_eq!(
+        group["outbounds"][1]["streamSettings"]["sockopt"]["interface"],
+        "Internet IPv6"
+    );
+    group["outbounds"][1]["settings"]["vnext"][0]["address"] = json!("example.com");
+    assert!(bind_probe_outbounds(&mut group, &network).is_err());
+}
+
 impl Session {
     pub async fn start(
         dir: &Path,
@@ -163,7 +207,26 @@ impl Session {
     ) -> Result<Option<Self>, String> {
         // Native sing-box profiles also pass here, even when Xray isn't needed.
         crate::subscription::pin_endpoints(servers, only).await?;
-        let Some((config, ports)) = config(servers, only)? else {
+        Self::start_config(dir, config(servers, only)?).await
+    }
+
+    pub(crate) async fn start_probe(
+        dir: &Path,
+        servers: &mut [Server],
+        network: &ProbeNetwork,
+    ) -> Result<Option<Self>, String> {
+        let mut prepared = config(servers, None)?;
+        if let Some((config, _)) = &mut prepared {
+            bind_probe_outbounds(config, network)?;
+        }
+        Self::start_config(dir, prepared).await
+    }
+
+    async fn start_config(
+        dir: &Path,
+        prepared: Option<(Value, Vec<u16>)>,
+    ) -> Result<Option<Self>, String> {
+        let Some((config, ports)) = prepared else {
             return Ok(None);
         };
         #[cfg(test)]

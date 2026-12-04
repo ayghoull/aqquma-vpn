@@ -4,6 +4,7 @@ import { Check, Download, Loader2, RefreshCw, Undo2 } from "lucide-react";
 import { call, native } from "../lib/api";
 import type { Preferences, Snapshot } from "../lib/types";
 import { Toggle } from "./Controls";
+import { appVersion } from "../lib/version";
 
 interface CoreInfo {
   kind: string;
@@ -204,7 +205,7 @@ export default function UpdateSettings({
       >
         <div className="update-title">
           <h2>
-            AQQUMA VPN <span className="update-version">0.6.0</span>
+            AQQUMA VPN <span className="update-version">{appVersion}</span>
           </h2>
           <button
             className="button button-subtle"
@@ -227,7 +228,7 @@ export default function UpdateSettings({
         <div className="setting-row">
           <div>
             <strong>Проверять автоматически</strong>
-            <p>При запуске и каждые 6 часов</p>
+            <p>Один раз при запуске приложения</p>
           </div>
           <Toggle
             label="Проверять обновления автоматически"

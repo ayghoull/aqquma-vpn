@@ -45,6 +45,20 @@ pub struct Subscription {
     pub warnings: Vec<String>,
     pub servers: Vec<Server>,
 }
+
+impl Subscription {
+    pub fn connection_error(&self, current_time: u64) -> Option<&'static str> {
+        if self.expire.is_some_and(|time| time <= current_time)
+            || self.total > 0 && self.download.saturating_add(self.upload) >= self.total
+        {
+            return Some("Подписка истекла или трафик исчерпан. Обновите подписку.");
+        }
+        if current_time.saturating_sub(self.updated_at) > 86400 {
+            return Some("Кэш подписки старше суток. Обновите подписку перед подключением.");
+        }
+        None
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomRule {
@@ -92,6 +106,8 @@ fn default_app_action() -> String {
 pub struct Preferences {
     pub mode: String,
     pub autostart: bool,
+    pub startup_to_tray: bool,
+    pub connect_on_autostart: bool,
     pub close_to_tray: bool,
     pub reduce_motion: bool,
     pub auto_reconnect: bool,
@@ -106,6 +122,8 @@ impl Default for Preferences {
         Self {
             mode: "proxy".into(),
             autostart: false,
+            startup_to_tray: true,
+            connect_on_autostart: false,
             close_to_tray: true,
             reduce_motion: false,
             auto_reconnect: true,

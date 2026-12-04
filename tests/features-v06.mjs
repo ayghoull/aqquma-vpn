@@ -19,7 +19,7 @@ await page.route("**/src/lib/api.ts*", async (route) => {
     response,
     body:
       body +
-      `\nfor(let i=0;i<demoServers.length;i++){const s=demoServers[i];s.ping=[55,170,400,null,null][i];s.pingQuality=['good','medium','bad','',''][i];s.latencyKind='tcp';s.pingJitter=10;s.pingFailures=0;}\n`,
+      `\nfor(let i=0;i<demoServers.length;i++){const s=demoServers[i];s.ping=[80,81,400,null,null][i];s.pingQuality=['good','good','bad','',''][i];s.latencyKind='tcp';s.pingJitter=10;s.pingFailures=0;}\n`,
   });
 });
 try {
@@ -41,11 +41,15 @@ try {
         const style = getComputedStyle(e.querySelector(".server-protocol"));
         return {
           countryBottom: country.bottom,
-          cityY: city.y,
+          aligned:
+            Math.abs(
+              country.y + country.height / 2 - (city.y + city.height / 2),
+            ) < 5,
           cityBottom: city.bottom,
           protocolY: protocol.y,
           height: protocol.height,
           lineHeight: parseFloat(style.lineHeight),
+          rowHeight: e.getBoundingClientRect().height,
           nowrap: style.whiteSpace,
           overflow: e.scrollWidth > e.clientWidth,
         };
@@ -55,15 +59,19 @@ try {
     assert.ok(
       rows.every(
         (r) =>
-          r.countryBottom <= r.cityY + 1 &&
+          r.aligned &&
+          r.countryBottom <= r.protocolY + 2 &&
           r.cityBottom <= r.protocolY + 1 &&
+          r.rowHeight <= 63 &&
           r.height < r.lineHeight + 2 &&
           r.nowrap === "nowrap" &&
           !r.overflow,
       ),
     );
   }
-  checks.push("Country, city and single-line protocol at 1120 and 1400 px");
+  checks.push(
+    "Compact rows with country and city together and a single-line protocol below",
+  );
   await page.setViewportSize({ width: 1400, height: 940 });
   assert.equal(await page.locator(".ping-good").count(), 1);
   assert.equal(await page.locator(".ping-medium").count(), 1);
@@ -76,7 +84,11 @@ try {
   assert.equal(new Set(colors).size, 3);
   assert.match(
     await page.locator(".ping-good").getAttribute("title"),
-    /TCP.*Стабильный/,
+    /TCP: 80 мс.*Стабильный/,
+  );
+  assert.match(
+    await page.locator(".ping-medium").getAttribute("title"),
+    /TCP: 81 мс/,
   );
   checks.push("Green yellow red latency levels with TCP tooltip");
   await page.screenshot({ path: path.join(out, "AQQUMA-VPN-v06-home.png") });

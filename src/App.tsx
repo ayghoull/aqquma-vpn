@@ -14,7 +14,6 @@ import {
   Link2,
   Loader2,
   LockKeyhole,
-  LogOut,
   Maximize2,
   Minus,
   Plus,
@@ -41,12 +40,15 @@ import {
 } from "./lib/api";
 import { useVPN } from "./lib/useVPN";
 import type { CustomRule, Preferences, Server, Snapshot } from "./lib/types";
-import { accents, Dialog, Flag, Select, Toggle } from "./components/Controls";
+import { accents, Dialog, Select, Toggle } from "./components/Controls";
 
 import "./styles.css";
 import UpdateSettings from "./components/UpdateSettings";
 import { pingClass, pingDescription } from "./lib/ping";
 import RoutingPanel from "./components/RoutingPanel";
+import TrayPanel from "./components/TrayPanel";
+import { ServerIcon, autoServerTitle } from "./components/ServerIcon";
+import { appVersion } from "./lib/version";
 const Globe = lazy(() => import("./components/Globe"));
 type Page = "home" | "routing" | "logs" | "settings";
 const presets = [
@@ -82,7 +84,7 @@ const countryNames: Record<string, string> = {
   SE: "Швеция",
 };
 const serverTitle = (s: Server) =>
-  s.isAuto ? s.name : countryNames[s.country] || s.name;
+  s.isAuto ? autoServerTitle(s.name) : countryNames[s.country] || s.name;
 const navigation = [
   { page: "home" as const, label: "Главная", icon: House },
   { page: "routing" as const, label: "Маршрутизация", icon: Route },
@@ -154,21 +156,31 @@ function ServerList({
             aria-pressed={selected === s.id}
             onClick={() => onSelect(s.id)}
           >
-            <Flag country={s.country} />
+            <ServerIcon server={s} />
             <span className="server-info">
-              <strong>{serverTitle(s)}</strong>
-              <small className="server-city">{s.city}</small>
-              <small
-                className="server-protocol"
-                title={s.protocol.replaceAll(" · ", " / ")}
+              <span
+                className="server-location"
+                title={[serverTitle(s), s.city].filter(Boolean).join(" · ")}
               >
-                {s.protocol.replaceAll(" · ", " / ")}
-              </small>
-              {s.load !== null && (
-                <span className="server-load">
-                  Нагрузка {s.load}%<i style={{ width: `${s.load}%` }} />
-                </span>
-              )}
+                <strong>{serverTitle(s)}</strong>
+                {s.city && <small className="server-city">{s.city}</small>}
+              </span>
+              <span className="server-details">
+                <small
+                  className="server-protocol"
+                  title={s.protocol.replaceAll(" · ", " / ")}
+                >
+                  {s.protocol.replaceAll(" · ", " / ")}
+                </small>
+                {s.load !== null && (
+                  <small
+                    className="server-capacity"
+                    title={`Нагрузка ${s.load}%`}
+                  >
+                    {s.load}%
+                  </small>
+                )}
+              </span>
             </span>
             <span
               className={`ping ${pingClass(s)}`}
@@ -622,7 +634,7 @@ function MainApp() {
               </button>
               <div className="sidebar-footer">
                 <button onClick={() => setModal("help")}>Помощь</button>
-                <span>Desktop 0.7.0</span>
+                <span>Desktop {appVersion}</span>
               </div>
             </aside>
           )}
@@ -1038,6 +1050,18 @@ function MainApp() {
                                 "Запускать приложение при входе в систему.",
                             },
                             {
+                              key: "startupToTray" as const,
+                              title: "Скрывать окно при автозапуске",
+                              caption:
+                                "Запускать AQQUMA в трее при входе в Windows.",
+                            },
+                            {
+                              key: "connectOnAutostart" as const,
+                              title: "Подключаться при автозапуске",
+                              caption:
+                                "Использовать последнюю локацию, к которой удалось подключиться.",
+                            },
+                            {
                               key: "closeToTray" as const,
                               title: "Сворачивать в трей",
                               caption: "Продолжать работу после закрытия окна.",
@@ -1050,7 +1074,12 @@ function MainApp() {
                               </div>
                               <Toggle
                                 label={s.title}
-                                disabled={working}
+                                disabled={
+                                  working ||
+                                  ((s.key === "startupToTray" ||
+                                    s.key === "connectOnAutostart") &&
+                                    !state.preferences.autostart)
+                                }
                                 on={state.preferences[s.key]}
                                 onClick={() =>
                                   save({ [s.key]: !state.preferences[s.key] })
@@ -1066,7 +1095,7 @@ function MainApp() {
                       <div className="about-line">
                         <Brand />
                         <span>
-                          Desktop 0.7.0
+                          Desktop {appVersion}
                           <br />
                           sing-box 1.14.6 · Xray 26.11.9
                         </span>
@@ -1085,7 +1114,7 @@ function MainApp() {
             <div className="control-dock">
               <div className="dock-server">
                 {current ? (
-                  <Flag country={current.country} />
+                  <ServerIcon server={current} />
                 ) : (
                   <img src="./brand/mark.png" alt="" />
                 )}
@@ -1341,89 +1370,9 @@ function MainApp() {
   );
 }
 
-function TrayPanel() {
-  const { state, busy, notice, setNotice, run } = useVPN();
-  const servers = state.subscription?.servers ?? [];
-  const selected = servers.find((s) => s.id === state.selectedId) || servers[0];
-  const connected = state.status === "connected";
-  useEffect(() => {
-    document.documentElement.dataset.accent = state.preferences.accent;
-  }, [state.preferences.accent]);
-  return (
-    <div className="tray-panel">
-      <div className="tray-heading">
-        <Brand />
-        <button
-          className="icon-button"
-          aria-label="Открыть приложение"
-          onClick={() => windowAction("show-main")}
-        >
-          <ArrowUpRight size={17} />
-        </button>
-      </div>
-      <div className={`tray-state ${connected ? "online" : ""}`}>
-        <span />
-        {connected
-          ? state.verified
-            ? "Вы подключены"
-            : "Доступ не подтверждён"
-          : state.status === "connecting"
-            ? "Подключение…"
-            : "Не подключено"}
-      </div>
-      <div className="tray-servers">
-        {servers.length ? (
-          servers.slice(0, 10).map((s) => (
-            <button
-              key={s.id}
-              disabled={busy}
-              className={s.id === selected?.id ? "selected" : ""}
-              onClick={() => run("connect_server", { id: s.id })}
-            >
-              <Flag country={s.country} />
-              <span>
-                {serverTitle(s)}
-                <small>{s.protocol}</small>
-              </span>
-              {s.id === selected?.id && <Check size={14} />}
-            </button>
-          ))
-        ) : (
-          <p>Добавьте подписку в приложении.</p>
-        )}
-      </div>
-      <div className="tray-actions">
-        <button
-          className="button button-white full"
-          disabled={busy || !selected}
-          onClick={() =>
-            connected
-              ? run("disconnect")
-              : run("connect_server", { id: selected?.id })
-          }
-        >
-          <Power size={15} />
-          {connected ? "Отключиться" : "Подключиться"}
-        </button>
-        <button
-          className="text-button muted"
-          onClick={() => windowAction("quit")}
-        >
-          <LogOut size={13} />
-          Выйти из AQQUMA
-        </button>
-      </div>
-      {notice && (
-        <button className="tray-error" onClick={() => setNotice(null)}>
-          {notice.text}
-        </button>
-      )}
-    </div>
-  );
-}
 export default function App() {
   const tray = native
     ? getCurrentWindow().label === "tray-panel"
     : new URLSearchParams(location.search).get("view") === "tray";
-  return tray ? <TrayPanel /> : <MainApp />;
+  return tray ? <TrayPanel serverTitle={serverTitle} /> : <MainApp />;
 }
