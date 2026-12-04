@@ -120,7 +120,11 @@ export default function TrayPanel({
           AQQUMA <span>VPN</span>
         </strong>
         <span className="tray-popup-mode">
-          {state.preferences.mode === "tun" ? "TUN" : "Proxy"}
+          {state.preferences.mode === "tun"
+            ? "TUN"
+            : state.preferences.mode === "proxy-only"
+              ? "Local"
+              : "Proxy"}
         </span>
       </header>
 

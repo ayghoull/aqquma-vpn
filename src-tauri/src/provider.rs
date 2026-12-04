@@ -561,7 +561,6 @@ fn auto(profile: &Value, outbounds: &[Value], name: &str, skipped: &mut usize) -
     server.lat = 0.0;
     server.lng = 0.0;
     server.protocol = "Авто".into();
-    server.latency_kind = "proxy".into();
     server.xray_group =
         json!({"members":members,"fallback":fallback,"strategy":settings,"ping":ping});
     Ok(server)

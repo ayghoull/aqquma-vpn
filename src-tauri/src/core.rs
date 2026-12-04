@@ -58,6 +58,28 @@ pub struct Engine {
     traffic_task: Option<tokio::task::JoinHandle<()>>,
     traffic: Arc<crate::metrics::Counters>,
     hybrid: Option<crate::hybrid::Session>,
+    network: Option<routing::NetworkReport>,
+    pub local_proxy: Option<LocalProxy>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct LocalProxy {
+    pub address: String,
+    pub username: &'static str,
+    pub password: String,
+}
+
+impl LocalProxy {
+    pub(crate) fn configure(config: &mut serde_json::Value, port: u16) -> Self {
+        let proxy = Self {
+            address: format!("127.0.0.1:{port}"),
+            username: "aqquma",
+            password: uuid::Uuid::new_v4().simple().to_string(),
+        };
+        config["inbounds"][0]["users"] =
+            serde_json::json!([{"username":proxy.username,"password":proxy.password}]);
+        proxy
+    }
 }
 impl Engine {
     pub fn new(app: AppHandle, dir: PathBuf) -> Result<Self, String> {
@@ -113,6 +135,8 @@ impl Engine {
             traffic_task: None,
             traffic: Arc::new(crate::metrics::Counters::default()),
             hybrid: None,
+            network: None,
+            local_proxy: None,
         })
     }
     pub fn snapshot(&self) -> Snapshot {
@@ -141,6 +165,8 @@ impl Engine {
             user_location: self.user_location.clone(),
             connection_generation: self.connection_generation,
             logs: self.logs.iter().cloned().collect(),
+            network: self.network.clone(),
+            routing_catalog_version: self.catalog.version.clone(),
         }
     }
     pub fn emit(&self) {
@@ -221,6 +247,8 @@ impl Engine {
         }
         self.job.take();
         self.hybrid.take();
+        self.network = None;
+        self.local_proxy = None;
         let result = platform::recover_proxy(&self.dir, Some(std::process::id()));
         let _ = std::fs::remove_file(self.runtime_path());
         self.connected_at = None;
@@ -329,6 +357,9 @@ impl Engine {
             api_port: self.api_port,
             secret: &self.api_secret,
         })?;
+        let local_proxy =
+            (self.prefs.mode == "proxy-only").then(|| LocalProxy::configure(&mut config, port));
+        let network = routing::report(&config);
         config["log"]["level"] = serde_json::json!("warn");
         let path = self.runtime_path();
         std::fs::write(
@@ -415,6 +446,8 @@ impl Engine {
         if self.prefs.mode == "proxy" {
             platform::enable_proxy(&self.dir, port)?;
         }
+        self.network = Some(network);
+        self.local_proxy = local_proxy;
         self.verified = false;
         self.connection_warning = None;
         self.traffic = Arc::new(crate::metrics::Counters::default());
@@ -742,12 +775,22 @@ pub async fn probe(
     secret: &str,
     id: &str,
 ) -> Result<u64, String> {
-    for url in [
-        "https://www.gstatic.com/generate_204",
-        "https://cp.cloudflare.com/generate_204",
-        "https://www.microsoft.com/favicon.ico",
-    ] {
-        if let Ok(delay) = probe_url(client, port, secret, id, url).await {
+    use futures_util::{stream::FuturesUnordered, StreamExt};
+    let mut checks: FuturesUnordered<_> = [
+        (0, "https://www.gstatic.com/generate_204"),
+        (350, "https://cp.cloudflare.com/generate_204"),
+        (800, "https://www.microsoft.com/favicon.ico"),
+    ]
+    .into_iter()
+    .map(|(wait, url)| async move {
+        if wait > 0 {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+        }
+        probe_url(client, port, secret, id, url).await
+    })
+    .collect();
+    while let Some(result) = checks.next().await {
+        if let Ok(delay) = result {
             return Ok(delay);
         }
     }

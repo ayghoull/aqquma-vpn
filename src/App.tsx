@@ -16,6 +16,7 @@ import {
   LockKeyhole,
   Maximize2,
   Minus,
+  MoreHorizontal,
   Plus,
   Power,
   RefreshCw,
@@ -25,6 +26,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Terminal,
   Trash2,
   Volume2,
@@ -39,7 +41,13 @@ import {
   native,
 } from "./lib/api";
 import { useVPN } from "./lib/useVPN";
-import type { CustomRule, Preferences, Server, Snapshot } from "./lib/types";
+import type {
+  ConnectionMode,
+  CustomRule,
+  Preferences,
+  Server,
+  Snapshot,
+} from "./lib/types";
 import { accents, Dialog, Select, Toggle } from "./components/Controls";
 
 import "./styles.css";
@@ -48,6 +56,7 @@ import { pingClass, pingDescription } from "./lib/ping";
 import RoutingPanel from "./components/RoutingPanel";
 import TrayPanel from "./components/TrayPanel";
 import JournalPanel from "./components/JournalPanel";
+import LocalProxyDetails from "./components/LocalProxyDetails";
 import { ServerIcon, autoServerTitle } from "./components/ServerIcon";
 import { appVersion } from "./lib/version";
 const Globe = lazy(() => import("./components/Globe"));
@@ -138,72 +147,146 @@ function ServerList({
   selected,
   busy,
   onSelect,
+  favorites,
+  measuring,
+  onMeasure,
+  onFavorite,
 }: {
   servers: Server[];
   selected: string | null;
   busy: boolean;
   onSelect: (id: string) => void;
+  favorites: Set<string>;
+  measuring: boolean;
+  onMeasure: (id: string) => void;
+  onFavorite: (id: string) => void;
 }) {
+  const [menu, setMenu] = useState<string | null>(null);
   return (
     <div className="server-list">
-      {servers.map((s) => (
-        <div
-          className={`server-row ${selected === s.id ? "is-selected" : ""}`}
-          key={s.id}
-        >
-          <button
-            className="server-main"
-            disabled={busy}
-            aria-pressed={selected === s.id}
-            onClick={() => onSelect(s.id)}
+      {servers.map((s) => {
+        const favorite = favorites.has(s.id);
+        const exit = s.exitCheck;
+        const exitLabel =
+          exit?.delayMs == null
+            ? "HTTPS через VPN · выход не подтверждён"
+            : `HTTPS через VPN · ${exit.delayMs} мс`;
+        return (
+          <div
+            className={`server-row ${selected === s.id ? "is-selected" : ""}`}
+            key={s.id}
           >
-            <ServerIcon server={s} />
-            <span className="server-info">
-              <span
-                className="server-location"
-                title={[serverTitle(s), s.city].filter(Boolean).join(" · ")}
-              >
-                <strong>{serverTitle(s)}</strong>
-                {s.city && <small className="server-city">{s.city}</small>}
-              </span>
-              <span className="server-details">
-                <small
-                  className="server-protocol"
-                  title={s.protocol.replaceAll(" · ", " / ")}
-                >
-                  {s.protocol.replaceAll(" · ", " / ")}
-                </small>
-                {s.load !== null && (
-                  <small
-                    className="server-capacity"
-                    title={`Нагрузка ${s.load}%`}
-                  >
-                    {s.load}%
-                  </small>
-                )}
-              </span>
-            </span>
-            <span
-              className={`ping ${pingClass(s)}`}
-              title={pingDescription(s)}
-              aria-label={pingDescription(s)}
+            <button
+              className="server-main"
+              disabled={busy}
+              aria-pressed={selected === s.id}
+              onClick={() => onSelect(s.id)}
             >
-              <span className="signal">
-                <i />
-                <i />
-                <i />
+              <ServerIcon server={s} />
+              <span className="server-info">
+                <span
+                  className="server-location"
+                  title={[serverTitle(s), s.city].filter(Boolean).join(" · ")}
+                >
+                  <strong>{serverTitle(s)}</strong>
+                  {favorite && (
+                    <Star
+                      className="server-favorite"
+                      size={12}
+                      aria-label="В избранном"
+                    />
+                  )}
+                  {s.city && <small className="server-city">{s.city}</small>}
+                  {exit && (
+                    <span
+                      className={`server-exit ${exit.delayMs === null ? "unavailable" : "reachable"}`}
+                      title={exitLabel}
+                      aria-label={exitLabel}
+                    >
+                      <ShieldCheck size={14} aria-hidden />
+                      {exit.delayMs === null ? "n/a" : `${exit.delayMs} мс`}
+                    </span>
+                  )}
+                </span>
+                <span className="server-details">
+                  <small
+                    className="server-protocol"
+                    title={s.protocol.replaceAll(" · ", " / ")}
+                  >
+                    {s.protocol.replaceAll(" · ", " / ")}
+                  </small>
+                  {s.load !== null && (
+                    <small
+                      className="server-capacity"
+                      title={`Нагрузка ${s.load}%`}
+                    >
+                      {s.load}%
+                    </small>
+                  )}
+                </span>
               </span>
-              <span>
-                {s.ping === null ? "n/a" : s.ping}
-                <small>{s.ping === null ? "" : " мс"}</small>
+              <span
+                className={`ping ${pingClass(s)}`}
+                title={pingDescription(s)}
+                aria-label={pingDescription(s)}
+              >
+                <span className="signal">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span>
+                  {s.ping === null ? "n/a" : s.ping}
+                  <small>{s.ping === null ? "" : " мс"}</small>
+                </span>
               </span>
-            </span>
-          </button>
-          <span className="server-chevron" aria-hidden="true">
-            <ChevronRight size={15} />
-          </span>
-        </div>
-      ))}
+            </button>
+            <div
+              className="server-row-actions"
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget))
+                  setMenu(null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setMenu(null);
+              }}
+            >
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={`Действия · ${serverTitle(s)} · ${s.protocol}`}
+                aria-expanded={menu === s.id}
+                onClick={() => setMenu(menu === s.id ? null : s.id)}
+              >
+                <MoreHorizontal size={17} />
+              </button>
+              {menu === s.id && (
+                <div className="server-action-menu">
+                  <button
+                    disabled={measuring || busy}
+                    onClick={() => {
+                      setMenu(null);
+                      onMeasure(s.id);
+                    }}
+                  >
+                    <Activity size={15} /> Проверить сервер
+                  </button>
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      setMenu(null);
+                      onFavorite(s.id);
+                    }}
+                  >
+                    <Star size={15} />{" "}
+                    {favorite ? "Убрать из избранного" : "В избранное"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -233,6 +316,9 @@ function MainApp() {
   );
   const [selected, setSelected] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [protocolFilter, setProtocolFilter] = useState("all");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [serversCollapsed, setServersCollapsed] = useState(false);
   const [measuring, setMeasuring] = useState(false);
   const [admin, setAdmin] = useState(false);
   const [nativePreview, setNativePreview] = useState<boolean | null>(null);
@@ -316,11 +402,32 @@ function MainApp() {
           : state.status === "error"
             ? "Ошибка подключения"
             : "Не подключено";
-  const visibleServers = servers.filter((s) =>
-    `${s.name} ${serverTitle(s)} ${s.city} ${s.protocol}`
-      .toLowerCase()
-      .includes(query.toLowerCase()),
-  );
+  const favorites = new Set(state.preferences.favorites);
+  const protocolKey = (s: Server) =>
+    s.isAuto ? "Авто" : s.protocol.split(/\s/)[0];
+  const visibleServers = servers
+    .filter(
+      (s) =>
+        `${s.name} ${serverTitle(s)} ${s.city} ${s.protocol}`
+          .toLowerCase()
+          .includes(query.toLowerCase()) &&
+        (!favoritesOnly || favorites.has(s.id)) &&
+        (protocolFilter === "all" || protocolKey(s) === protocolFilter),
+    )
+    .sort((a, b) => {
+      const pinned =
+        Number(favorites.has(b.id)) - Number(favorites.has(a.id)) ||
+        Number(!!b.isAuto) - Number(!!a.isAuto);
+      if (pinned) return pinned;
+      if (state.preferences.serverSort === "latency")
+        return (a.ping ?? Infinity) - (b.ping ?? Infinity) || 0;
+      if (state.preferences.serverSort === "location")
+        return (
+          serverTitle(a).localeCompare(serverTitle(b), "ru") ||
+          a.city.localeCompare(b.city, "ru")
+        );
+      return 0;
+    });
   const sub = state.subscription;
   const used = sub ? sub.download + sub.upload : 0;
   const remaining =
@@ -332,7 +439,7 @@ function MainApp() {
   const activePreset =
     presets.find((p) => p.id === state.preferences.routing.preset) ||
     presets[0];
-  async function connect(id?: string, mode?: "proxy" | "tun") {
+  async function connect(id?: string, mode?: ConnectionMode) {
     if (demo) {
       setFocusPreview(true);
       notify("Демонстрация анимации. VPN не подключён.", false);
@@ -403,7 +510,7 @@ function MainApp() {
       setImporting(false);
     }
   }
-  async function measure() {
+  async function measure(id?: string) {
     if (demo) {
       return;
     }
@@ -412,19 +519,23 @@ function MainApp() {
     try {
       // Measurements arrive as ordered state events; ignore a potentially
       // delayed IPC snapshot from an older subscription/session.
-      await call("measure_servers");
+      await call("measure_servers", { serverId: id ?? null, checkExit: !!id });
     } catch {
       setState((s) => ({
         ...s,
         subscription: s.subscription
           ? {
               ...s.subscription,
-              servers: s.subscription.servers.map((server) => ({
-                ...server,
-                ping: null,
-                pingQuality: "bad",
-                pingUpdatedAt: Math.floor(Date.now() / 1000),
-              })),
+              servers: s.subscription.servers.map((server) =>
+                id && server.id !== id
+                  ? server
+                  : {
+                      ...server,
+                      ping: null,
+                      pingQuality: "bad",
+                      pingUpdatedAt: Math.floor(Date.now() / 1000),
+                    },
+              ),
             }
           : null,
       }));
@@ -569,7 +680,7 @@ function MainApp() {
                   className="server-tool"
                   aria-label="Измерить пинг"
                   disabled={!servers.length || measuring || working}
-                  onClick={measure}
+                  onClick={() => measure()}
                 >
                   <Activity size={16} className={measuring ? "pulse" : ""} />
                   <span>{measuring ? "Измеряем…" : "Пинг"}</span>
@@ -586,16 +697,80 @@ function MainApp() {
                   <span>Обновить</span>
                 </button>
               </div>
+              {servers.length > 0 && (
+                <div className="server-filters">
+                  <Select
+                    label="Протоколы серверов"
+                    value={protocolFilter}
+                    onChange={(value) => {
+                      setProtocolFilter(value);
+                      setServersCollapsed(false);
+                    }}
+                    options={[
+                      { value: "all", label: "Все протоколы" },
+                      ...Array.from(new Set(servers.map(protocolKey))).map(
+                        (value) => ({ value, label: value }),
+                      ),
+                    ]}
+                  />
+                  <Select
+                    label="Сортировка серверов"
+                    value={state.preferences.serverSort}
+                    onChange={(serverSort) => save({ serverSort })}
+                    options={[
+                      { value: "subscription", label: "По подписке" },
+                      { value: "latency", label: "По пингу" },
+                      { value: "location", label: "По стране" },
+                    ]}
+                  />
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label="Только избранные"
+                    aria-pressed={favoritesOnly}
+                    onClick={() => {
+                      setFavoritesOnly(!favoritesOnly);
+                      setServersCollapsed(false);
+                    }}
+                  >
+                    <Star size={17} />
+                  </button>
+                </div>
+              )}
               <div className="server-scroll">
                 {servers.length ? (
                   <>
-                    <ServerList
-                      servers={visibleServers}
-                      selected={current?.id ?? null}
-                      busy={working}
-                      onSelect={select}
-                    />
-                    {!visibleServers.length && (
+                    {sub && (
+                      <button
+                        type="button"
+                        className="server-group"
+                        aria-expanded={!serversCollapsed}
+                        onClick={() => setServersCollapsed(!serversCollapsed)}
+                      >
+                        <ChevronRight size={14} />{" "}
+                        <span>{sub.title || "AQQUMA VPN"}</span>
+                        <small>{visibleServers.length}</small>
+                      </button>
+                    )}
+                    {!serversCollapsed && (
+                      <ServerList
+                        servers={visibleServers}
+                        selected={current?.id ?? null}
+                        busy={working}
+                        onSelect={select}
+                        favorites={favorites}
+                        measuring={measuring}
+                        onMeasure={measure}
+                        onFavorite={(id) =>
+                          save({
+                            favorites: favorites.has(id)
+                              ? [...favorites].filter((value) => value !== id)
+                              : [...favorites, id],
+                          })
+                        }
+                      />
+                    )}
+                    {!serversCollapsed && !visibleServers.length && (
                       <p className="empty-hint">Ничего не найдено</p>
                     )}
                   </>
@@ -738,6 +913,8 @@ function MainApp() {
                     <RoutingPanel
                       routing={state.preferences.routing}
                       mode={state.preferences.mode}
+                      network={state.network}
+                      catalogVersion={state.routingCatalogVersion}
                       busy={working}
                       onApply={(routing, mode) =>
                         save(
@@ -906,9 +1083,17 @@ function MainApp() {
                               options={[
                                 { value: "proxy", label: "Системный прокси" },
                                 { value: "tun", label: "TUN-туннель" },
+                                { value: "proxy-only", label: "Только прокси" },
                               ]}
                             />
                           </div>
+                          {state.preferences.mode === "proxy-only" && (
+                            <LocalProxyDetails
+                              key={`${state.connectionGeneration}-${connected}`}
+                              connected={connected}
+                              busy={working}
+                            />
+                          )}
                           {state.preferences.mode === "tun" && !admin && (
                             <div className="permission-note">
                               <ShieldCheck size={17} />
@@ -1048,24 +1233,37 @@ function MainApp() {
                             <div>
                               <strong>Отправлять отчёты о сбоях</strong>
                               <p>
-                                Версии, режим VPN и коды ошибок отправляются в закрытый
-                                журнал AQQUMA. Адреса, ссылки и ключи остаются на устройстве.
+                                Версии, режим VPN и коды ошибок отправляются в
+                                закрытый журнал AQQUMA. Адреса, ссылки и ключи
+                                остаются на устройстве.
                               </p>
                             </div>
                             <Toggle
                               label="Отправлять отчёты о сбоях"
-                              disabled={working || !native || nativePreview !== false}
+                              disabled={
+                                working || !native || nativePreview !== false
+                              }
                               on={state.preferences.sendDiagnostics}
-                              onClick={() => run("set_diagnostics_enabled", {
-                                enabled: !state.preferences.sendDiagnostics,
-                              })}
+                              onClick={() =>
+                                run("set_diagnostics_enabled", {
+                                  enabled: !state.preferences.sendDiagnostics,
+                                })
+                              }
                             />
                           </div>
                           {state.preferences.sendDiagnostics && (
                             <button
                               className="button button-subtle"
-                              disabled={working || !native || nativePreview !== false}
-                              onClick={() => run<void>("send_diagnostics", undefined, "Отчёт принят сервером")}
+                              disabled={
+                                working || !native || nativePreview !== false
+                              }
+                              onClick={() =>
+                                run<void>(
+                                  "send_diagnostics",
+                                  undefined,
+                                  "Отчёт принят сервером",
+                                )
+                              }
                             >
                               Отправить отчёт сейчас
                             </button>
@@ -1111,14 +1309,12 @@ function MainApp() {
               <div className="mode-switch" aria-label="Режим подключения">
                 <button
                   aria-label="Выбрать системный прокси"
-                  aria-pressed={state.preferences.mode === "proxy"}
-                  className={
-                    state.preferences.mode === "proxy" ? "selected" : ""
-                  }
+                  aria-pressed={state.preferences.mode !== "tun"}
+                  className={state.preferences.mode !== "tun" ? "selected" : ""}
                   disabled={working}
                   onClick={() => save({ mode: "proxy" })}
                 >
-                  Proxy
+                  {state.preferences.mode === "proxy-only" ? "Local" : "Proxy"}
                 </button>
                 <button
                   aria-label="Выбрать TUN"

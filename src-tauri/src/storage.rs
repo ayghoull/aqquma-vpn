@@ -1,5 +1,5 @@
 use crate::{
-    model::{Preferences, Subscription},
+    model::{ExitCheck, Preferences, Subscription},
     platform,
     routing::Catalog,
 };
@@ -73,6 +73,29 @@ pub fn load(dir: &Path) -> Result<Secrets, String> {
     let parsed: Result<Value, _> = serde_json::from_slice(&bytes);
     bytes.fill(0);
     let v = parsed.map_err(|_| "Повреждено хранилище подписки")?;
+    let subscription = if v["subscription"].is_null() {
+        None
+    } else {
+        let mut subscription: Subscription = serde_json::from_value(v["subscription"].clone())
+            .map_err(|_| "Повреждён кэш серверов")?;
+        for server in &mut subscription.servers {
+            if server.latency_kind == "tcp" {
+                continue;
+            }
+            if let Some(checked_at) = server.ping_updated_at.take() {
+                server.exit_check.get_or_insert(ExitCheck {
+                    checked_at,
+                    delay_ms: server.ping,
+                });
+            }
+            server.ping = None;
+            server.ping_jitter = None;
+            server.ping_failures = 0;
+            server.ping_quality.clear();
+            server.latency_kind = "tcp".into();
+        }
+        Some(subscription)
+    };
     Ok(Secrets {
         url: v["url"].as_str().unwrap_or("").into(),
         device: v["device"]
@@ -81,14 +104,7 @@ pub fn load(dir: &Path) -> Result<Secrets, String> {
             .unwrap_or("")
             .into(),
         last_connected_id: v["lastConnectedId"].as_str().map(str::to_owned),
-        subscription: if v["subscription"].is_null() {
-            None
-        } else {
-            Some(
-                serde_json::from_value(v["subscription"].clone())
-                    .map_err(|_| "Повреждён кэш серверов")?,
-            )
-        },
+        subscription,
     })
 }
 pub fn load_preferences(dir: &Path) -> Preferences {
@@ -109,6 +125,13 @@ pub fn load_catalog(dir: &Path) -> Catalog {
         .and_then(|b| serde_json::from_slice::<Catalog>(&b).ok())
         .filter(|c| crate::routing::validate_catalog(c).is_ok())
         .unwrap_or_default()
+}
+
+pub fn save_catalog(dir: &Path, catalog: &Catalog) -> Result<(), String> {
+    let temp = dir.join("routing.tmp");
+    std::fs::write(&temp, serde_json::to_vec(catalog).unwrap())
+        .and_then(|_| std::fs::rename(temp, dir.join("routing.json")))
+        .map_err(|_| "Не удалось сохранить маршрутизацию".into())
 }
 
 #[cfg(all(test, windows))]
@@ -139,6 +162,33 @@ mod tests {
             .with_subscription("new-fixture-subscription".into(), Subscription::default())
             .last_connected_id
             .is_none());
+        std::fs::remove_file(dir.join("subscription.encrypted")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn cached_https_delay_is_not_presented_as_tcp() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let mut profile =
+            crate::subscription::parse_link("hy2://fixture@vpn.example.com:443#Fixture").unwrap();
+        profile.latency_kind = "quic".into();
+        profile.ping = Some(247);
+        profile.ping_updated_at = Some(1);
+        let data = Secrets::default().with_subscription(
+            "fixture".into(),
+            Subscription {
+                servers: vec![profile],
+                ..Default::default()
+            },
+        );
+        save(&dir, &data).unwrap();
+        let stored = load(&dir).unwrap().subscription.unwrap();
+        assert_eq!(stored.servers[0].ping, None);
+        assert_eq!(stored.servers[0].latency_kind, "tcp");
+        let exit = stored.servers[0].exit_check.as_ref().unwrap();
+        assert_eq!(exit.delay_ms, Some(247));
+        assert_eq!(exit.checked_at, 1);
         std::fs::remove_file(dir.join("subscription.encrypted")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
